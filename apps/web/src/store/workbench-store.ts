@@ -1722,6 +1722,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   lastSyncPulseAt: 0,
   defaultPolymerase:
     persistedPrefs.defaultPolymerase === "phusion" ||
+    persistedPrefs.defaultPolymerase === "superfi2" ||
     persistedPrefs.defaultPolymerase === "taq" ||
     persistedPrefs.defaultPolymerase === "basic" ||
     persistedPrefs.defaultPolymerase === "q5"

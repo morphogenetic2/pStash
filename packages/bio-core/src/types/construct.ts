@@ -319,7 +319,7 @@ export interface VaultMetadata {
   createdAt: string;
   updatedAt: string;
   defaultOrganism?: "ecoli" | "human" | "mouse" | "yeast" | "cho" | "insect";
-  defaultPolymerase?: "q5" | "phusion" | "taq" | "basic";
+  defaultPolymerase?: "q5" | "phusion" | "superfi2" | "taq" | "basic";
   constructCount?: number;
   oligoCount?: number;
   noteCount?: number;

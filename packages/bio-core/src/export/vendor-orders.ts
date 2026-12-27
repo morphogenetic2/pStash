@@ -1074,7 +1074,7 @@ export interface ExperimentConstructSpec {
 }
 
 export interface ExperimentOrderSpec {
-  defaults?: { plateThreshold?: number; polymerase?: "q5" | "phusion" | "taq" | "basic"; poolName?: string };
+  defaults?: { plateThreshold?: number; polymerase?: "q5" | "phusion" | "superfi2" | "taq" | "basic"; poolName?: string };
   constructs: ExperimentConstructSpec[];
 }
 

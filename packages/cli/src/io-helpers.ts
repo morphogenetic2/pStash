@@ -33,7 +33,7 @@ import {
 
 export type CliOutputFormat = ExportFormat | "svg";
 
-export const VALID_POLYMERASES = ["q5", "phusion", "taq", "basic"] as const;
+export const VALID_POLYMERASES = ["q5", "phusion", "superfi2", "taq", "basic"] as const;
 export const VALID_ORGANISMS = ["ecoli", "human", "mouse", "yeast", "cho", "insect"] as const;
 export const VALID_GOLDEN_GATE_ENZYMES = ["BsaI", "BsmBI", "BbsI", "Esp3I", "SapI", "PaqCI"] as const;
 export const VALID_DNA_LADDERS = [

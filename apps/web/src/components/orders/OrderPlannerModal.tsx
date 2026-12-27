@@ -650,7 +650,7 @@ export const OrderPlannerModal: React.FC<OrderPlannerModalProps> = ({
                 <label className={`text-[11px] ${p.textMuted}`}>
                   Polymerase
                   <select aria-label="Polymerase" className={`${input} ml-1`} value={polymerase} onChange={(e) => setPolymerase(e.target.value as PolymeraseId)}>
-                    <option value="q5">Q5</option><option value="phusion">Phusion</option><option value="taq">Taq</option><option value="basic">Basic</option>
+                    <option value="q5">Q5</option><option value="phusion">Phusion</option><option value="superfi2">SuperFi II</option><option value="taq">Taq</option><option value="basic">Basic</option>
                   </select>
                 </label>
                 <label className={`text-[11px] ${p.textMuted}`}>

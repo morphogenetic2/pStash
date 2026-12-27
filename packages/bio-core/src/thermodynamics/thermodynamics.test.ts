@@ -16,11 +16,13 @@ import {
   computeExtinctionCoeff260,
   computeOligoMolecularWeight,
   designPcrPrimers,
+  getPolymeraseProfile,
   NEB_PHUSION,
   NEB_Q5,
   NEB_TAQ,
   NN_PARAMS_SANTALUCIA_1998,
   POLYMERASE_PROFILES,
+  THERMO_SUPERFI_II,
 } from "./index";
 
 describe("SantaLucia (1998) nearest-neighbor parameters & Owczarzy (2004/2008) salt correction", () => {
@@ -243,9 +245,10 @@ describe("Polymerase-aware Tm & Ta benchmark across 16 realistic primers", () =>
   ];
 
   it("matches realistic NEB-parity Tm ranges across all 16 benchmark primers and 4 profiles", () => {
-    expect(Object.keys(POLYMERASE_PROFILES)).toEqual(["q5", "phusion", "taq", "basic"]);
+    expect(Object.keys(POLYMERASE_PROFILES)).toEqual(["q5", "phusion", "superfi2", "taq", "basic"]);
     expect(NEB_Q5.id).toBe("q5");
     expect(NEB_PHUSION.id).toBe("phusion");
+    expect(THERMO_SUPERFI_II.id).toBe("superfi2");
     expect(NEB_TAQ.id).toBe("taq");
     expect(BASIC.id).toBe("basic");
 
@@ -440,5 +443,30 @@ describe("PCR primer designer on pET28a-eGFP and circular templates", () => {
     expect(pairs[0].ampliconSequence.slice(-20)).toBe(
       PUC19_CONSTRUCT.sequence.slice(180, 200),
     );
+  });
+});
+
+describe("Thermo Platinum SuperFi II profile", () => {
+  it("resolves superfi2 profile and aliases with Thermo buffer & 30 s/kb extension", () => {
+    const prof = getPolymeraseProfile("superfi2");
+    expect(prof.id).toBe("superfi2");
+    expect(prof.vendor).toBe("Thermo Fisher");
+    expect(prof.mg2MolarityMm).toBe(1.75);
+    expect(prof.dntpMolarityMm).toBe(0.8);
+    expect(prof.primerConcentrationNm).toBe(500);
+    expect(prof.extensionSecPerKb).toBe(30);
+    expect(prof.annealingOffsetC).toBe(0);
+    expect(prof.maxAnnealingTempC).toBe(72);
+    expect(prof.tmMethod).toBe("santalucia_owczarzy");
+    expect(getPolymeraseProfile("platinum-superfi-ii").id).toBe("superfi2");
+  });
+
+  it("computes calculated Ta = min(min(Tm1, Tm2), 72) for superfi2 pairs", () => {
+    const fwd = "ATGGTGAGCAAGGGCGAGGAG";
+    const rev = "TTACTTGTACAGCTCGTCCAT";
+    const res = calculatePairTa(fwd, rev, "superfi2");
+    expect(res.polymerase).toBe("superfi2");
+    const expected = Math.min(Math.min(res.forwardTm.tm, res.reverseTm.tm), 72);
+    expect(res.recommendedTa).toBe(Math.round(expected * 10) / 10);
   });
 });

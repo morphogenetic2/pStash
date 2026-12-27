@@ -2,7 +2,7 @@
  * Oligonucleotide thermodynamics, secondary structure, and primer design contracts.
  */
 
-export type PolymeraseId = "q5" | "phusion" | "taq" | "basic";
+export type PolymeraseId = "q5" | "phusion" | "superfi2" | "taq" | "basic";
 
 export interface PolymeraseProfile {
   id: PolymeraseId;

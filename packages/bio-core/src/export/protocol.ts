@@ -174,6 +174,15 @@ function buildPcrMasterMixRows(polymerase: PolymeraseId, totalVol: number): MixR
       { component: "Nuclease-Free Water", stock: "—", perRxnUl: 9.0 * scale, finalConc: `to ${totalVol} µL` },
     ];
   }
+  if (polymerase === "superfi2") {
+    return [
+      { component: "Platinum SuperFi II 2X Master Mix", stock: "2X", perRxnUl: 12.5 * scale, finalConc: "1X" },
+      { component: "Forward Primer", stock: "10 µM", perRxnUl: 1.25 * scale, finalConc: "0.5 µM" },
+      { component: "Reverse Primer", stock: "10 µM", perRxnUl: 1.25 * scale, finalConc: "0.5 µM" },
+      { component: "Template DNA", stock: "1–10 ng/µL", perRxnUl: 1.0 * scale, finalConc: "1–10 ng" },
+      { component: "Nuclease-Free Water", stock: "—", perRxnUl: 9.0 * scale, finalConc: `to ${totalVol} µL` },
+    ];
+  }
   return [
     { component: "Taq 2X Master Mix", stock: "2X", perRxnUl: 12.5 * scale, finalConc: "1X" },
     { component: "Forward Primer", stock: "10 µM", perRxnUl: 0.5 * scale, finalConc: "0.2 µM" },

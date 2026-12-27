@@ -1115,11 +1115,12 @@ export const SettingsModal: React.FC = () => {
                     <h3 className={`${sectionHeading} mb-3`}>
                       Default PCR Polymerase (Tm &amp; Ta Engine)
                     </h3>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                       {(
                         [
-                          ["q5", "NEB Q5", "Hi-Fi (+3°C Ta)"],
+                          ["q5", "NEB Q5", "Hi-Fi (+1°C Ta)"],
                           ["phusion", "Phusion", "HF Buffer"],
+                          ["superfi2", "SuperFi II", "Thermo Hi-Fi"],
                           ["taq", "Standard Taq", "50 mM Na+"],
                           ["basic", "Basic", "Salt-adjusted"],
                         ] as Array<[PolymeraseId, string, string]>

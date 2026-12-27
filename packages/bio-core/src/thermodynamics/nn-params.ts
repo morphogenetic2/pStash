@@ -199,6 +199,21 @@ export const NEB_PHUSION: PolymeraseProfile = {
   tmMethod: "breslauer",
 };
 
+/** Thermo Fisher Platinum SuperFi II High-Fidelity DNA Polymerase profile (1x SuperFi II Buffer). */
+export const THERMO_SUPERFI_II: PolymeraseProfile = {
+  id: "superfi2",
+  name: "Thermo Platinum SuperFi II DNA Polymerase",
+  vendor: "Thermo Fisher",
+  monovalentMolarityMm: 50,
+  mg2MolarityMm: 1.75,
+  dntpMolarityMm: 0.8,
+  primerConcentrationNm: 500,
+  annealingOffsetC: 0,
+  maxAnnealingTempC: 72,
+  extensionSecPerKb: 30,
+  tmMethod: "santalucia_owczarzy",
+};
+
 /** NEB Standard Taq / OneTaq DNA Polymerase profile (1x Standard Taq Buffer). */
 export const NEB_TAQ: PolymeraseProfile = {
   id: "taq",
@@ -233,6 +248,7 @@ export const BASIC: PolymeraseProfile = {
 export const POLYMERASE_PROFILES: Readonly<Record<PolymeraseId, PolymeraseProfile>> = {
   q5: NEB_Q5,
   phusion: NEB_PHUSION,
+  superfi2: THERMO_SUPERFI_II,
   taq: NEB_TAQ,
   basic: BASIC,
 };
@@ -255,6 +271,17 @@ export function getPolymeraseProfile(
     normalized === "neb-phusion"
   ) {
     return NEB_PHUSION;
+  }
+  if (
+    normalized === "superfi2" ||
+    normalized === "superfi_ii" ||
+    normalized === "superfi-ii" ||
+    normalized === "platinum_superfi_ii" ||
+    normalized === "platinum-superfi-ii" ||
+    normalized === "thermo_superfi_ii" ||
+    normalized === "thermo_superfi2"
+  ) {
+    return THERMO_SUPERFI_II;
   }
   if (
     normalized === "taq" ||

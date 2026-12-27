@@ -60,6 +60,7 @@ import {
 const POLYMERASES: Array<{ id: PolymeraseId; label: string }> = [
   { id: "q5", label: "NEB Q5" },
   { id: "phusion", label: "Phusion" },
+  { id: "superfi2", label: "SuperFi II" },
   { id: "taq", label: "Taq" },
   { id: "basic", label: "Basic" },
 ];

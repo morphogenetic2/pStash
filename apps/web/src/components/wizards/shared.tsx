@@ -117,6 +117,12 @@ export const POLYMERASE_OPTIONS: Array<{
     shortLabel: "Phusion",
     note: "Ta = min(Tm)+3°C (>20nt)",
   },
+  {
+    id: "superfi2",
+    label: "Platinum SuperFi II",
+    shortLabel: "SuperFi II",
+    note: "Ta = min(Tm), 1.75 mM Mg2+",
+  },
   { id: "taq", label: "Taq DNA Polymerase", shortLabel: "Taq", note: "Ta = min(Tm)-5°C" },
 ];
 

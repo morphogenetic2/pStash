@@ -434,7 +434,7 @@ function makeUntrustedTextRef(field: string, ref: string, text: string): Untrust
 }
 
 const OrganismEnum = z.enum(["ecoli", "human", "mouse", "yeast", "cho", "insect"]);
-const PolymeraseEnum = z.enum(["q5", "phusion", "taq", "basic"]);
+const PolymeraseEnum = z.enum(["q5", "phusion", "superfi2", "taq", "basic"]);
 const GoldenGateEnzymeEnum = z.enum(["BsaI", "BsmBI", "BbsI", "Esp3I", "SapI", "PaqCI"]);
 const CasEnzymeEnum = z.enum([
   "SpCas9",

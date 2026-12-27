@@ -57,6 +57,7 @@ const FEATURE_COLOR_BY_TYPE: Partial<Record<FeatureType, string>> = {
 const POLYMERASE_LABEL: Record<string, string> = {
   q5: "Q5",
   phusion: "Phusion",
+  superfi2: "SuperFi II",
   taq: "Taq",
   basic: "Basic",
 };

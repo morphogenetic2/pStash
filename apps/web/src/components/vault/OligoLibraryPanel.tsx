@@ -124,6 +124,7 @@ const EXPORT_OPTIONS: ReadonlyArray<{
 const POLYMERASE_SHORT_LABEL: Record<string, string> = {
   q5: "Q5",
   phusion: "Phusion",
+  superfi2: "SuperFi II",
   taq: "Taq",
   basic: "Basic",
 };
@@ -131,6 +132,7 @@ const POLYMERASE_SHORT_LABEL: Record<string, string> = {
 const POLYMERASE_FULL_LABEL: Record<string, string> = {
   q5: "NEB Q5",
   phusion: "Phusion HF",
+  superfi2: "Platinum SuperFi II",
   taq: "Standard Taq",
   basic: "Basic Salt",
 };
