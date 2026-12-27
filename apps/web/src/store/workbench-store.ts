@@ -646,6 +646,7 @@ interface PersistedPrefsSnapshot {
   fontPreset?: FontPreset;
   uiScale?: UiScale;
   colorBlindSafe?: boolean;
+  sequenceGroupBases?: boolean;
   defaultPolymerase?: PolymeraseId;
   primerHybridization?: Partial<PrimerHybridizationParams>;
   viewMode?: ViewMode;
@@ -930,6 +931,7 @@ function writePrefsNow(state: WorkbenchState): void {
       fontPreset: state.fontPreset,
       uiScale: state.uiScale,
       colorBlindSafe: state.colorBlindSafe,
+      sequenceGroupBases: state.sequenceGroupBases,
       defaultPolymerase: state.defaultPolymerase,
       primerHybridization: state.primerHybridization,
       viewMode: state.viewMode,
@@ -1315,6 +1317,7 @@ export interface WorkbenchState {
   fontPreset: FontPreset;
   uiScale: UiScale;
   colorBlindSafe: boolean;
+  sequenceGroupBases: boolean;
   publicationMode: boolean;
   lastSyncPulseAt: number;
   defaultPolymerase: PolymeraseId;
@@ -1426,6 +1429,7 @@ export interface WorkbenchState {
   stepUiScale: (delta: 1 | -1) => void;
   resetUiScale: () => void;
   setColorBlindSafe: (enabled: boolean) => void;
+  setSequenceGroupBases: (enabled: boolean) => void;
   togglePublicationMode: () => void;
   setDefaultPolymerase: (pol: PolymeraseId) => void;
   setPrimerHybridization: (next: PrimerHybridizationParams) => void;
@@ -1514,6 +1518,7 @@ export interface WorkbenchState {
   redo: () => void;
 
   addPrimerToActive: (primer: Primer) => void;
+  removePrimerFromActive: (primerId: string) => void;
   addOligo: (oligo: Primer) => void;
   deleteOligo: (id: string) => void;
 
@@ -1712,6 +1717,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   fontPreset: initialFontPreset,
   uiScale: initialUiScale,
   colorBlindSafe: Boolean(persistedPrefs.colorBlindSafe),
+  sequenceGroupBases: persistedPrefs.sequenceGroupBases !== false,
   publicationMode: false,
   lastSyncPulseAt: 0,
   defaultPolymerase:
@@ -1726,7 +1732,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   ),
   inspectorFocus: null,
   activeEnzymes: initialActiveEnzymes,
-  sequenceTracks: { ...DEFAULT_SEQUENCE_TRACKS },
+  sequenceTracks: {
+    ...DEFAULT_SEQUENCE_TRACKS,
+    groupBases: persistedPrefs.sequenceGroupBases !== false,
+  },
 
   customFeatures: Array.isArray(persistedDocs?.customFeatures)
     ? persistedDocs.customFeatures
@@ -2099,6 +2108,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setColorBlindSafe: (colorBlindSafe) => {
     set({ colorBlindSafe });
+    writePrefsNow(get());
+  },
+
+  setSequenceGroupBases: (sequenceGroupBases) => {
+    set((state) => ({
+      sequenceGroupBases,
+      sequenceTracks: { ...state.sequenceTracks, groupBases: sequenceGroupBases },
+    }));
     writePrefsNow(get());
   },
 
@@ -3019,6 +3036,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     state.updateConstruct(updated, `Add primer ${primer.name}`);
     state.addOligo(primer);
+  },
+
+  removePrimerFromActive: (primerId) => {
+    const state = get();
+    const active = state.constructs.find(
+      (c) => c.id === state.activeConstructId,
+    );
+    if (!active) return;
+    const target = active.primers.find((p) => p.id === primerId);
+    if (!target) return;
+    const updated: Construct = {
+      ...active,
+      primers: active.primers.filter((p) => p.id !== primerId),
+    };
+    state.updateConstruct(updated, `Remove primer ${target.name}`);
   },
 
   addOligo: (oligo) => {
@@ -4829,6 +4861,14 @@ if (typeof window !== "undefined") {
             typeof prefs.colorBlindSafe === "boolean"
               ? prefs.colorBlindSafe
               : prev.colorBlindSafe,
+          sequenceGroupBases:
+            typeof prefs.sequenceGroupBases === "boolean"
+              ? prefs.sequenceGroupBases
+              : prev.sequenceGroupBases,
+          sequenceTracks:
+            typeof prefs.sequenceGroupBases === "boolean"
+              ? { ...prev.sequenceTracks, groupBases: prefs.sequenceGroupBases }
+              : prev.sequenceTracks,
           defaultPolymerase: prefs.defaultPolymerase ?? prev.defaultPolymerase,
           primerHybridization: prefs.primerHybridization
             ? sanitizePrimerHybridization(prefs.primerHybridization)

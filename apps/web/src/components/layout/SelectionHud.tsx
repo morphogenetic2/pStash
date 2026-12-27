@@ -37,6 +37,7 @@ import {
   matchesClipboardSequence,
 } from "../../lib/sequence-clipboard";
 import { formatShortcut, isOsiMobileHost } from "../common";
+import { buildPrimerFromSelection } from "../../lib/quick-primer";
 
 export interface SelectionHudProps {
   construct: Construct | null;
@@ -66,6 +67,7 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
   const theme = useWorkbenchStore((s) => s.theme);
   const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
   const viewMode = useWorkbenchStore((s) => s.viewMode);
+  const sequenceTracks = useWorkbenchStore((s) => s.sequenceTracks);
   const directEditMode = useWorkbenchStore((s) => s.directEditMode);
   const cursorBp = useWorkbenchStore((s) => s.cursorBp);
   const wsBridgeStatus = useWorkbenchStore((s) => s.wsBridgeStatus);
@@ -77,6 +79,8 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
   const requestScrollToBp = useWorkbenchStore((s) => s.requestScrollToBp);
   const updateConstruct = useWorkbenchStore((s) => s.updateConstruct);
   const addPrimerToActive = useWorkbenchStore((s) => s.addPrimerToActive);
+  const updateSequenceTracks = useWorkbenchStore((s) => s.updateSequenceTracks);
+  const focusInspectorObject = useWorkbenchStore((s) => s.focusInspectorObject);
   const setRightInspectorTab = useWorkbenchStore((s) => s.setRightInspectorTab);
   const openWizard = useWorkbenchStore((s) => s.openWizard);
   const setTerminalOpen = useWorkbenchStore((s) => s.setTerminalOpen);
@@ -320,32 +324,39 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
     }
   };
 
-  const handleQuickAddPrimer = () => {
-    if (!construct || !selection || !metrics) return;
-    if (metrics.bpLen > 120) {
+  const handleQuickAddPrimer = (strand: 1 | -1) => {
+    if (!construct || !selection) return;
+    const result = buildPrimerFromSelection(
+      construct,
+      selection,
+      strand,
+      defaultPolymerase,
+    );
+    if (!result.ok) {
       addToast({
         kind: "warning",
-        title: "Selection is longer than 120 bp",
-        description: "Select 15–60 bp for a direct primer, or click Design Primers.",
+        title: result.title,
+        description: result.description,
       });
       return;
     }
-    const name = `${construct.name}_P${construct.primers.length + 1}`;
-    addPrimerToActive({
-      id: `primer-${Date.now()}`,
-      name,
-      sequence: metrics.selectedSeq,
-      start: selection.start,
-      end: selection.end,
-      strand: 1,
-      tm: metrics.tm ? Number(metrics.tm.toFixed(1)) : undefined,
-      gcPercent: Number(metrics.gc.toFixed(1)),
-      color: "#14B8A6",
-    });
+    addPrimerToActive(result.primer);
+    if (!sequenceTracks.primers) {
+      updateSequenceTracks({ primers: true });
+    }
     addToast({
       kind: "success",
-      title: `Added primer ${name}`,
-      description: `${metrics.bpLen} nt · ${POLYMERASE_LABEL[defaultPolymerase]} Tm ${metrics.tm?.toFixed(1) ?? "—"}°C`,
+      title: `Added ${strand === 1 ? "sense (+)" : "antisense (−)"} primer ${result.primer.name}`,
+      description: `${result.bpLen} nt · ${POLYMERASE_LABEL[defaultPolymerase]} Tm ${result.primer.tm?.toFixed(1) ?? "—"}°C`,
+      action: {
+        label: "Rename / Edit",
+        onClick: () =>
+          focusInspectorObject({
+            kind: "primer",
+            id: result.primer.id,
+            mode: "edit",
+          }),
+      },
     });
   };
 
@@ -987,14 +998,28 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
                       role="menuitem"
                       onClick={() => {
                         setMoreOpen(false);
-                        handleQuickAddPrimer();
+                        handleQuickAddPrimer(1);
                       }}
                       className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer ${
                         isDark ? "hover:bg-white/10 text-slate-200" : "hover:bg-slate-100 text-slate-800"
                       }`}
                     >
                       <Plus className={`w-3.5 h-3.5 ${isDark ? "text-teal-400" : "text-teal-700"}`} />
-                      <span>+ Add as Primer</span>
+                      <span>Add Sense</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        handleQuickAddPrimer(-1);
+                      }}
+                      className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer ${
+                        isDark ? "hover:bg-white/10 text-slate-200" : "hover:bg-slate-100 text-slate-800"
+                      }`}
+                    >
+                      <Plus className={`w-3.5 h-3.5 ${isDark ? "text-violet-400" : "text-violet-700"}`} />
+                      <span>Add Antisense</span>
                     </button>
                     <button
                       type="button"

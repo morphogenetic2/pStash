@@ -24,6 +24,7 @@ import {
   RotateCw,
   Search,
   Sparkles,
+  Trash2,
   Unlock,
   Upload,
   X,
@@ -60,6 +61,10 @@ import {
   searchConstructMatches,
 } from "./find-matches";
 import { ContextMenu, type ContextMenuItem, isOsiMobileHost } from "../common";
+import {
+  buildPrimerFromSelection,
+  resolvePrimerForRemoval,
+} from "../../lib/quick-primer";
 
 export interface SplitWorkbenchProps {
   construct: Construct | null;
@@ -94,8 +99,11 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const publicationMode = useWorkbenchStore((s) => s.publicationMode);
   const lastSyncPulseAt = useWorkbenchStore((s) => s.lastSyncPulseAt);
   const findBarOpen = useWorkbenchStore((s) => s.findBarOpen);
+  const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
 
   const setSelection = useWorkbenchStore((s) => s.setSelection);
+  const addPrimerToActive = useWorkbenchStore((s) => s.addPrimerToActive);
+  const removePrimerFromActive = useWorkbenchStore((s) => s.removePrimerFromActive);
   const setDirectEditMode = useWorkbenchStore((s) => s.setDirectEditMode);
   const setCursorBp = useWorkbenchStore((s) => s.setCursorBp);
   const editActiveSequence = useWorkbenchStore((s) => s.editActiveSequence);
@@ -153,8 +161,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     y: number;
     hit: CircularCanvasHit | null;
     bp?: number;
+    primer?: Primer;
     source: "map" | "sequence";
   } | null>(null);
+  const [selectedPrimerId, setSelectedPrimerId] = useState<string | null>(null);
 
   const isDark = theme === "dark";
   const verificationReport = construct
@@ -465,6 +475,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const handlePrimerClick = useCallback(
     (primer: Primer) => {
       setSelectedFeatureId(null);
+      setSelectedPrimerId(primer.id);
       setSelection({
         start: primer.start,
         end: primer.end,
@@ -590,6 +601,55 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     [construct, cursorBp, directEditMode, editActiveSequence, selection],
   );
 
+  const handleQuickAddPrimer = useCallback(
+    (strand: 1 | -1) => {
+      if (!construct || !selection) return;
+      const result = buildPrimerFromSelection(
+        construct,
+        selection,
+        strand,
+        defaultPolymerase,
+      );
+      if (!result.ok) {
+        addToast({
+          kind: "warning",
+          title: result.title,
+          description: result.description,
+        });
+        return;
+      }
+      addPrimerToActive(result.primer);
+      setSelectedPrimerId(result.primer.id);
+      if (!sequenceTracks.primers) {
+        updateSequenceTracks({ primers: true });
+      }
+      addToast({
+        kind: "success",
+        title: `Added ${strand === 1 ? "sense (+)" : "antisense (−)"} primer ${result.primer.name}`,
+        description: `${result.bpLen} nt · Tm ${result.primer.tm?.toFixed(1) ?? "—"}°C`,
+        action: {
+          label: "Rename / Edit",
+          onClick: () =>
+            focusInspectorObject({
+              kind: "primer",
+              id: result.primer.id,
+              mode: "edit",
+            }),
+        },
+      });
+    },
+    [
+      construct,
+      selection,
+      defaultPolymerase,
+      addPrimerToActive,
+      sequenceTracks.primers,
+      updateSequenceTracks,
+      addToast,
+      focusInspectorObject,
+    ],
+  );
+
   // Build right-click context menu items for Map & Sequence canvases
   const canvasMenuItems = useMemo<ContextMenuItem[]>(() => {
     if (!canvasMenu || !construct) return [];
@@ -666,8 +726,56 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               void copyToClipboard(aa, `${aa.length} aa translation`);
             },
           },
+          {
+            id: "add-primer-sense",
+            label: "Add Sense",
+            icon: <Plus className="w-3.5 h-3.5" />,
+            separatorBefore: true,
+            onSelect: () => handleQuickAddPrimer(1),
+          },
+          {
+            id: "add-primer-antisense",
+            label: "Add Antisense",
+            icon: <Plus className="w-3.5 h-3.5" />,
+            onSelect: () => handleQuickAddPrimer(-1),
+          },
         );
       }
+    }
+
+    const hitPrimer =
+      canvasMenu.primer ??
+      (canvasMenu.hit?.kind === "primer" ? canvasMenu.hit.primer : null);
+    const removablePrimer = !isProtein
+      ? resolvePrimerForRemoval(construct.primers, {
+          hitPrimer,
+          selectedPrimerId,
+          selection: activeRange,
+        })
+      : null;
+
+    if (!isProtein && (selectedSeq || removablePrimer)) {
+      items.push({
+        id: "remove-selected-primer",
+        label: removablePrimer
+          ? `Remove Selected Primer (${removablePrimer.name})`
+          : "Remove Selected Primer",
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        disabled: !removablePrimer,
+        separatorBefore: !selectedSeq && items.length > 0,
+        onSelect: () => {
+          if (!removablePrimer) return;
+          removePrimerFromActive(removablePrimer.id);
+          setSelectedPrimerId((prev) =>
+            prev === removablePrimer.id ? null : prev,
+          );
+          addToast({
+            kind: "info",
+            title: `Removed primer ${removablePrimer.name}`,
+          });
+        },
+      });
     }
 
     if (directEditMode && !isProtein) {
@@ -776,6 +884,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     directEditMode,
     copyToClipboard,
     copyActiveSelection,
+    handleQuickAddPrimer,
+    removePrimerFromActive,
+    selectedPrimerId,
+    addToast,
     pasteIntoActiveConstruct,
     rotateActiveOrigin,
     setFindBarOpen,
@@ -1338,7 +1450,14 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
                 onCrisprClick={handleCrisprClick}
                 onContextMenuCanvas={(e, hit) => {
                   e.preventDefault();
-                  setCanvasMenu({ x: e.clientX, y: e.clientY, hit, source: "map" });
+                  e.stopPropagation();
+                  setCanvasMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    hit,
+                    primer: hit?.kind === "primer" ? hit.primer : undefined,
+                    source: "map",
+                  });
                 }}
               />
             ) : (
@@ -1612,11 +1731,13 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               onHoverPositionChange={setHoverBp}
               onContextMenuCanvas={(e, hit) => {
                 e.preventDefault();
+                e.stopPropagation();
                 setCanvasMenu({
                   x: e.clientX,
                   y: e.clientY,
                   hit: null,
                   bp: hit?.bp,
+                  primer: hit?.primer,
                   source: "sequence",
                 });
               }}

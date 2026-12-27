@@ -106,6 +106,7 @@ export interface SequenceTrackVisibility {
   uniqueCuttersOnly: boolean;
   primers: boolean;
   alignments: boolean;
+  groupBases: boolean;
 }
 
 export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
@@ -117,6 +118,7 @@ export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
   uniqueCuttersOnly: false,
   primers: true,
   alignments: true,
+  groupBases: true,
 };
 
 export interface SequenceCanvasContextHit {
@@ -1057,7 +1059,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       const gutterWidth = Math.max(60, String(Math.max(1, seqLength)).length * 8 + 28);
       const charWidth = 9.6;
       const groupSize = 10;
-      const groupGapPx = 8;
+      const groupGapPx = tracks.groupBases ? 8 : 0;
 
       let cursorY = 8;
       const enzymeHeight = tracks.enzymes && indexedCutSites.length > 0 ? 23 : 0;
