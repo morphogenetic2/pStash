@@ -25,6 +25,7 @@ import {
   type Construct,
   type CustomEnzymeSet,
   type CustomFeatureEntry,
+  type DnaLadder,
   type ExistingVaultState,
   type ExportFormat,
   type Feature,
@@ -626,6 +627,7 @@ interface PersistedDocumentsSnapshot {
   activeEnzymes?: string[];
   customFeatures?: CustomFeatureEntry[];
   customEnzymeSets?: CustomEnzymeSet[];
+  customLadders?: DnaLadder[];
   oligos?: Primer[];
   notes?: LabNote[];
   activeNoteId?: string | null;
@@ -857,6 +859,7 @@ function writeDocsNow(state: WorkbenchState): { ok: boolean; error: string | nul
       activeEnzymes: state.activeEnzymes,
       customFeatures: state.customFeatures,
       customEnzymeSets: state.customEnzymeSets,
+      customLadders: state.customLadders,
       oligos: state.oligos,
       notes: state.notes,
       activeNoteId: state.activeNoteId,
@@ -1332,6 +1335,7 @@ export interface WorkbenchState {
 
   customFeatures: CustomFeatureEntry[];
   customEnzymeSets: CustomEnzymeSet[];
+  customLadders: DnaLadder[];
   oligos: Primer[];
   notes: LabNote[];
   activeNoteId: string | null;
@@ -1526,6 +1530,8 @@ export interface WorkbenchState {
   deleteCustomFeature: (id: string) => void;
   addCustomEnzymeSet: (set: CustomEnzymeSet) => void;
   deleteCustomEnzymeSet: (id: string) => void;
+  addCustomLadder: (ladder: DnaLadder) => void;
+  deleteCustomLadder: (id: string) => void;
 
   selectNote: (id: string) => void;
   createNote: () => void;
@@ -1743,6 +1749,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     : [],
   customEnzymeSets: Array.isArray(persistedDocs?.customEnzymeSets)
     ? persistedDocs.customEnzymeSets
+    : [],
+  customLadders: Array.isArray(persistedDocs?.customLadders)
+    ? persistedDocs.customLadders
     : [],
   oligos: initialOligos,
   notes: initialNotes,
@@ -3124,6 +3133,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     schedulePersistDocs(get, set);
   },
 
+  addCustomLadder: (ladder) => {
+    set((state) => ({
+      customLadders: [ladder, ...state.customLadders.filter((l) => l.id !== ladder.id)],
+    }));
+    schedulePersistDocs(get, set);
+  },
+
+  deleteCustomLadder: (id) => {
+    const deleted = get().customLadders.find((l) => l.id === id);
+    if (!deleted) return;
+    set((state) => ({
+      customLadders: state.customLadders.filter((l) => l.id !== id),
+    }));
+    get().addToast({
+      kind: "info",
+      title: `Removed ladder ${deleted.name}`,
+      durationMs: 6500,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          get().addCustomLadder(deleted);
+        },
+      },
+    });
+    schedulePersistDocs(get, set);
+  },
+
   deleteCustomEnzymeSet: (id) => {
     const deleted = get().customEnzymeSets.find((s) => s.id === id);
     if (!deleted) return;
@@ -4310,6 +4346,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeEnzymes: state.activeEnzymes,
       customFeatures: state.customFeatures,
       customEnzymeSets: state.customEnzymeSets,
+      customLadders: state.customLadders,
       oligos: state.oligos,
       notes: state.notes,
       activeNoteId: state.activeNoteId,
@@ -4909,6 +4946,9 @@ if (typeof window !== "undefined") {
           customEnzymeSets: Array.isArray(docs.customEnzymeSets)
             ? docs.customEnzymeSets
             : useWorkbenchStore.getState().customEnzymeSets,
+          customLadders: Array.isArray(docs.customLadders)
+            ? docs.customLadders
+            : useWorkbenchStore.getState().customLadders,
           activeEnzymes: Array.isArray(docs.activeEnzymes)
             ? docs.activeEnzymes
             : useWorkbenchStore.getState().activeEnzymes,

@@ -14,6 +14,7 @@ export interface DnaLadder {
   name: string;
   vendor: string;
   catalogNumber?: string;
+  conformation?: "linear" | "supercoiled";
   bands: LadderBand[];
 }
 

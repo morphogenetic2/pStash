@@ -6,6 +6,7 @@ import {
   FlaskConical,
   Image as ImageIcon,
   Layers,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -19,6 +20,7 @@ import {
   simulateAgaroseGel,
   simulateDigest,
   type DigestFragment,
+  type DnaLadder,
   type GelLaneInput,
 } from "@pstash/bio-core";
 import {
@@ -49,6 +51,7 @@ import {
   NonDnaGuard,
   SCIENTIFIC_HELP,
 } from "./MetricHelpPopover";
+import { CustomLadderModal } from "./CustomLadderModal";
 
 export interface AgaroseGelPanelProps extends InspectorPanelProps {
   pendingGelEnzymes?: string[] | null;
@@ -153,10 +156,16 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
 }) => {
   const p = getPanelPalette(theme);
   const gelRef = useRef<AgaroseGelCanvasHandle | null>(null);
+  const customLadders = useWorkbenchStore((s) => s.customLadders);
+  const addCustomLadder = useWorkbenchStore((s) => s.addCustomLadder);
+  const deleteCustomLadder = useWorkbenchStore((s) => s.deleteCustomLadder);
+  const addToast = useWorkbenchStore((s) => s.addToast);
 
   const [lanes, setLanes] = useState<CustomLaneSpec[]>(makeInitialLanes);
   const [agarosePercent, setAgarosePercent] = useState(1.0);
   const [ladderId, setLadderId] = useState<string>(DEFAULT_LADDER_ID);
+  const [customLadderModalOpen, setCustomLadderModalOpen] = useState(false);
+  const [editingLadder, setEditingLadder] = useState<DnaLadder | null>(null);
   const [dyePreset, setDyePreset] = useState<GelDyePreset>("sybr_safe");
   const [customEnzymeInput, setCustomEnzymeInput] = useState("");
   const [enzymeInputError, setEnzymeInputError] = useState<string | null>(null);
@@ -270,13 +279,19 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
       };
     });
 
+    const customLadderMap: Record<string, DnaLadder> = {};
+    for (const l of customLadders) {
+      customLadderMap[l.id] = l;
+    }
+
     const sim = simulateAgaroseGel(laneInputs, {
       agarosePercent,
       ladderId,
+      ladders: customLadderMap,
       includeLadder: true,
     });
     return { simulation: sim, fragmentsByLane: fragMap };
-  }, [construct, lanes, agarosePercent, ladderId]);
+  }, [construct, lanes, agarosePercent, ladderId, customLadders]);
 
   if (!isDnaConstruct(construct)) {
     return (
@@ -476,20 +491,79 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
             >
               DNA Ladder
             </label>
-            <select
-              id="gel-dna-ladder"
-              value={ladderId}
-              onChange={(e) => setLadderId(e.target.value)}
-              className={`w-full rounded-md px-2 py-1 text-[11px] ${p.input}`}
-            >
-              {DNA_LADDER_LIST.map((ladder) => (
-                <option key={ladder.id} value={ladder.id}>
-                  {ladder.name
-                    .replace(" DNA Ladder", "")
-                    .replace("Thermo Scientific ", "")}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-1">
+              <select
+                id="gel-dna-ladder"
+                value={ladderId}
+                onChange={(e) => setLadderId(e.target.value)}
+                className={`min-w-0 flex-1 rounded-md px-2 py-1 text-[11px] ${p.input}`}
+              >
+                <optgroup label="Standard Ladders">
+                  {DNA_LADDER_LIST.map((ladder) => (
+                    <option key={ladder.id} value={ladder.id}>
+                      {ladder.name
+                        .replace(" DNA Ladder", "")
+                        .replace("Thermo Scientific ", "")}
+                    </option>
+                  ))}
+                </optgroup>
+                {customLadders.length > 0 && (
+                  <optgroup label="Custom Ladders">
+                    {customLadders.map((ladder) => (
+                      <option key={ladder.id} value={ladder.id}>
+                        {ladder.name}
+                        {ladder.conformation === "supercoiled" ? " (SC)" : ""}
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingLadder(null);
+                  setCustomLadderModalOpen(true);
+                }}
+                aria-label="Add custom DNA ladder"
+                title="Add custom DNA ladder"
+                className={`shrink-0 rounded-md p-1 text-[11px] cursor-pointer ${p.buttonSecondary}`}
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              {(() => {
+                const selectedCustom = customLadders.find((l) => l.id === ladderId);
+                if (!selectedCustom) return null;
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingLadder(selectedCustom);
+                        setCustomLadderModalOpen(true);
+                      }}
+                      aria-label="Edit selected custom ladder"
+                      title="Edit selected custom ladder"
+                      className={`shrink-0 rounded-md p-1 text-[11px] cursor-pointer ${p.buttonSecondary}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idToDelete = selectedCustom.id;
+                        setLadderId(DEFAULT_LADDER_ID);
+                        deleteCustomLadder(idToDelete);
+                      }}
+                      aria-label="Delete selected custom ladder"
+                      title="Delete selected custom ladder"
+                      className={`shrink-0 rounded-md p-1 text-[11px] cursor-pointer ${p.buttonSecondary} hover:text-rose-400`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </>
+                );
+              })()}
+            </div>
           </div>
         </div>
 
@@ -959,6 +1033,29 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
           </>
         )}
       </div>
+
+      <CustomLadderModal
+        isOpen={customLadderModalOpen}
+        isDark={p.isDark}
+        initialLadder={editingLadder}
+        onClose={() => {
+          setCustomLadderModalOpen(false);
+          setEditingLadder(null);
+        }}
+        onSave={(ladder) => {
+          const wasEdit = Boolean(editingLadder);
+          addCustomLadder(ladder);
+          setLadderId(ladder.id);
+          setRunTrigger((n) => n + 1);
+          addToast({
+            kind: "success",
+            title: wasEdit
+              ? `Updated ladder ${ladder.name}`
+              : `Saved ladder ${ladder.name}`,
+            description: `${ladder.bands.length} bands · ${ladder.conformation === "supercoiled" ? "Supercoiled" : "Linear"}`,
+          });
+        }}
+      />
     </div>
   );
 };

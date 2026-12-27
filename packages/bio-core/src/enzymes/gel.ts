@@ -161,12 +161,13 @@ function buildLadderLane(
   voltageV: number,
   runTimeMin: number,
 ): GelLane {
+  const conformation: DnaConformation = ladder.conformation ?? "linear";
   const maxWeight = Math.max(...ladder.bands.map((b) => b.weight), 1);
   const bands: GelBand[] = ladder.bands.map((b) => {
     // Reference bands glow noticeably brighter; non-reference bands scale modestly with log(size)
     const sizeMassFactor = 0.55 + 0.45 * (Math.log10(Math.max(b.sizeBp, 50)) / 4.5);
     const intensity = Math.min(1.0, (b.weight / maxWeight) * (b.weight >= 2.0 ? 1.0 : sizeMassFactor));
-    return makeBand(b.sizeBp, "linear", intensity, agarosePercent, voltageV, runTimeMin, {
+    return makeBand(b.sizeBp, conformation, intensity, agarosePercent, voltageV, runTimeMin, {
       label: b.label ?? formatBandSize(b.sizeBp),
       isReferenceBand: b.weight >= 2.0,
     });
