@@ -72,6 +72,14 @@ export interface RestrictionCloningOptions {
   productName?: string;
 }
 
+/**
+ * Controls which primer(s) at a Gibson junction carry the homology overhang tail:
+ * - `"split"`: ~50/50 split across both left-reverse and right-forward primers (default)
+ * - `"right"`: 100% of overlap on right fragment's forward primer (left reverse primer is flush / tail-free)
+ * - `"left"`: 100% of overlap on left fragment's reverse primer (right forward primer is flush / tail-free)
+ */
+export type GibsonJunctionOverlapMode = "split" | "left" | "right";
+
 export interface GibsonOptions {
   /** Ordered fragments to assemble seamlessly into a circular (or linear) construct. */
   parts: CloningPart[];
@@ -79,6 +87,8 @@ export interface GibsonOptions {
   overlapLength?: number;
   /** Target overlap Tm in °C (default: 52°C for NEBuilder HiFi / Gibson). */
   targetOverlapTm?: number;
+  /** Optional per-junction overlap allocation mode (indexed by junction 0..N-1). Defaults to `"split"`. */
+  junctionOverlapModes?: readonly GibsonJunctionOverlapMode[];
   /** Target circular or linear assembled product (default: "circular"). */
   outputTopology?: "circular" | "linear";
   thermo?: ThermoParams;

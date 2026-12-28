@@ -9,6 +9,7 @@
 
 import type {
   CloningResult,
+  GibsonJunctionOverlapMode,
   GibsonOptions,
   JunctionPreview,
   PrimerOrderEntry,
@@ -53,8 +54,14 @@ function selectOptimalOverlap(
   explicitLength: number | undefined,
   targetTm: number,
   thermo: ThermoParams,
+  mode: GibsonJunctionOverlapMode = "split",
 ): Omit<JunctionOverlapSpec, "leftIdx" | "rightIdx"> {
-  const maxPossible = Math.min(40, leftSeq.length + rightSeq.length);
+  const maxPossible =
+    mode === "right"
+      ? Math.min(40, leftSeq.length)
+      : mode === "left"
+        ? Math.min(40, rightSeq.length)
+        : Math.min(40, leftSeq.length + rightSeq.length);
   const minAllowed = Math.min(15, maxPossible);
   const warnings: string[] = [];
 
@@ -62,10 +69,24 @@ function selectOptimalOverlap(
     const clamped = Math.max(minAllowed, Math.min(maxPossible, ovLen));
     const maxLeft = Math.min(leftSeq.length, clamped);
     const maxRight = Math.min(rightSeq.length, clamped);
-    let leftHalfLen = Math.min(maxLeft, Math.floor(clamped / 2));
-    let rightHalfLen = Math.min(maxRight, clamped - leftHalfLen);
-    if (leftHalfLen + rightHalfLen < clamped && leftHalfLen < maxLeft) {
-      leftHalfLen = Math.min(maxLeft, clamped - rightHalfLen);
+    let leftHalfLen: number;
+    let rightHalfLen: number;
+    if (mode === "right") {
+      // 100% of overlap comes from left fragment's 3' end and goes as a 5' tail on right fragment's Forward primer.
+      // Left fragment's Reverse primer gets NO overhang tail (flush).
+      leftHalfLen = maxLeft;
+      rightHalfLen = 0;
+    } else if (mode === "left") {
+      // 100% of overlap comes from right fragment's 5' end and goes as a 5' tail on left fragment's Reverse primer.
+      // Right fragment's Forward primer gets NO overhang tail (flush).
+      leftHalfLen = 0;
+      rightHalfLen = maxRight;
+    } else {
+      leftHalfLen = Math.min(maxLeft, Math.floor(clamped / 2));
+      rightHalfLen = Math.min(maxRight, clamped - leftHalfLen);
+      if (leftHalfLen + rightHalfLen < clamped && leftHalfLen < maxLeft) {
+        leftHalfLen = Math.min(maxLeft, clamped - rightHalfLen);
+      }
     }
 
     const leftChunk = leftHalfLen > 0 ? leftSeq.slice(-leftHalfLen) : "";
@@ -195,12 +216,14 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
   for (let j = 0; j < junctionCount; j++) {
     const leftIdx = j;
     const rightIdx = (j + 1) % numParts;
+    const mode: GibsonJunctionOverlapMode = options.junctionOverlapModes?.[j] ?? "split";
     const spec = selectOptimalOverlap(
       extractedParts[leftIdx].sequence,
       extractedParts[rightIdx].sequence,
       overlapLength,
       targetOverlapTm,
       thermo,
+      mode,
     );
     overlapSpecs.push({
       leftIdx,

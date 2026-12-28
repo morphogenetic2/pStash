@@ -5,6 +5,7 @@ import {
   type CloningPart,
   type CloningResult,
   type Construct,
+  type GibsonJunctionOverlapMode,
   type PolymeraseId,
   type SeamlessHomologyMethod,
 } from "@pstash/bio-core";
@@ -37,11 +38,25 @@ import {
   getFeatureSpan,
   getWizardTheme,
   isDnaConstruct,
-  resolvePartDraft,
   safeFileSlug,
-  type PartDraft,
 } from "./shared";
 import { MetricHelpPopover, SCIENTIFIC_HELP } from "../panels/MetricHelpPopover";
+import { useWorkbenchStore } from "../../store/workbench-store";
+import {
+  GIBSON_INVERSE_SELECTION_ID,
+  GIBSON_SELECTION_ID,
+  applyVectorFlushModes,
+  computeConstructSelectionOptions,
+  cycleFragmentColor,
+  pickDistinctFragmentColor,
+  resolveGibsonPartDraft,
+  toggleJunctionPrimer,
+  type GibsonPartDraft,
+} from "../../lib/gibson-ui";
+import {
+  GibsonAssemblyDiagram,
+  type DiagramFragmentInfo,
+} from "./GibsonAssemblyDiagram";
 
 const SEAMLESS_METHODS: Array<{
   id: SeamlessHomologyMethod;
@@ -61,9 +76,11 @@ const SEAMLESS_METHODS: Array<{
 function makeInitialGibsonParts(
   constructs: Construct[],
   activeConstruct: Construct | null,
-): PartDraft[] {
+): GibsonPartDraft[] {
   const first = activeConstruct ?? constructs[0];
   const second = constructs.find((c) => c.id !== first?.id) ?? first;
+  const color1 = pickDistinctFragmentColor([]);
+  const color2 = pickDistinctFragmentColor([color1]);
 
   if (!first) {
     return [
@@ -76,6 +93,8 @@ function makeInitialGibsonParts(
         customSequence:
           "ATGCGATCGATCGATCGATCGGCTAGCTAGCTAGCTAGCGATCGTACGTACGTACGATCGATCGATCG",
         reverseComplement: false,
+        color: color1,
+        isVector: false,
       },
       {
         uid: "gibson-2",
@@ -86,6 +105,8 @@ function makeInitialGibsonParts(
         customSequence:
           "GCTAGCTACGTACGTAGCTAGCTAGCATGCATGCATGCATGCTAGCTAGCATGCATGCATGCGTACGT",
         reverseComplement: false,
+        color: color2,
+        isVector: false,
       },
     ];
   }
@@ -104,6 +125,8 @@ function makeInitialGibsonParts(
       customName: "",
       customSequence: "",
       reverseComplement: false,
+      color: color1,
+      isVector: false,
     },
     {
       uid: "gibson-2",
@@ -113,6 +136,8 @@ function makeInitialGibsonParts(
       customName: "",
       customSequence: "",
       reverseComplement: false,
+      color: color2,
+      isVector: false,
     },
   ];
 }
@@ -127,6 +152,9 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
   onCopyCli,
 }) => {
   const t = getWizardTheme(theme);
+  const selectionsByConstructId = useWorkbenchStore(
+    (s) => s.selectionsByConstructId,
+  );
 
   const { dnaConstructs, excludedCount } = useMemo(
     () => filterDnaConstructs(constructs),
@@ -137,8 +165,11 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     [activeConstruct],
   );
 
-  const [parts, setParts] = useState<PartDraft[]>(() =>
+  const [parts, setParts] = useState<GibsonPartDraft[]>(() =>
     makeInitialGibsonParts(dnaConstructs, activeDnaConstruct),
+  );
+  const [junctionModes, setJunctionModes] = useState<GibsonJunctionOverlapMode[]>(
+    () => ["split", "split"],
   );
   const [method, setMethod] = useState<SeamlessHomologyMethod>("gibson");
   const [autoOverlap, setAutoOverlap] = useState(true);
@@ -168,7 +199,14 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         if (part.sourceType !== "construct") return part;
         const matched = byId.get(part.constructId);
         if (matched) {
-          if (part.featureId && !matched.features.some((f) => f.id === part.featureId)) {
+          const isSelectionSentinel =
+            part.featureId === GIBSON_SELECTION_ID ||
+            part.featureId === GIBSON_INVERSE_SELECTION_ID;
+          if (
+            part.featureId &&
+            !isSelectionSentinel &&
+            !matched.features.some((f) => f.id === part.featureId)
+          ) {
             changed = true;
             return { ...part, featureId: "" };
           }
@@ -182,6 +220,15 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     });
   }, [dnaConstructs]);
 
+  // Keep junctionModes length aligned with parts & topology
+  useEffect(() => {
+    const needed = topology === "circular" ? parts.length : Math.max(0, parts.length - 1);
+    setJunctionModes((prev) => {
+      if (prev.length === needed) return prev;
+      return Array.from({ length: needed }, (_, i) => prev[i] ?? "split");
+    });
+  }, [parts.length, topology]);
+
   const addPart = () => {
     const fallbackConstruct = dnaConstructs[parts.length % Math.max(1, dnaConstructs.length)];
     setParts((prev) => [
@@ -194,6 +241,8 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         customName: `Part_${prev.length + 1}`,
         customSequence: "",
         reverseComplement: false,
+        color: pickDistinctFragmentColor(prev.map((p) => p.color)),
+        isVector: false,
       },
     ]);
   };
@@ -213,27 +262,66 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     });
   };
 
-  const updatePart = (uid: string, patch: Partial<PartDraft>) => {
+  const updatePart = (uid: string, patch: Partial<GibsonPartDraft>) => {
     setParts((prev) => prev.map((p) => (p.uid === uid ? { ...p, ...patch } : p)));
+  };
+
+  const toggleVectorPart = (uid: string) => {
+    const targetIdx = parts.findIndex((p) => p.uid === uid);
+    if (targetIdx < 0) return;
+    const willBeVector = !parts[targetIdx].isVector;
+    setParts((prev) =>
+      prev.map((p) => ({
+        ...p,
+        isVector: p.uid === uid ? willBeVector : false,
+      })),
+    );
+    if (willBeVector) {
+      setJunctionModes((prev) =>
+        applyVectorFlushModes(parts.length, targetIdx, topology, prev),
+      );
+    }
+  };
+
+  const handleToggleJunctionPrimer = (
+    junctionIndex: number,
+    side: "left" | "right",
+  ) => {
+    setJunctionModes((prev) => {
+      const needed = topology === "circular" ? parts.length : Math.max(0, parts.length - 1);
+      const next = Array.from({ length: needed }, (_, i) => prev[i] ?? "split");
+      if (junctionIndex >= 0 && junctionIndex < next.length) {
+        next[junctionIndex] = toggleJunctionPrimer(next[junctionIndex], side);
+      }
+      return next;
+    });
   };
 
   const resolvedParts = useMemo(() => {
     const valid: CloningPart[] = [];
     const errors: string[] = [];
     parts.forEach((draft, idx) => {
-      const resolved = resolvePartDraft(draft, dnaConstructs, `Part_${idx + 1}`);
+      const resolved = resolveGibsonPartDraft(
+        draft,
+        dnaConstructs,
+        selectionsByConstructId,
+        `Part_${idx + 1}`,
+      );
       if (!resolved) {
         errors.push(
           draft.sourceType === "custom"
             ? `Fragment #${idx + 1}: enter at least 15 bp of valid DNA (A/C/G/T).`
-            : `Fragment #${idx + 1}: select a valid DNA construct.`,
+            : draft.featureId === GIBSON_SELECTION_ID ||
+                draft.featureId === GIBSON_INVERSE_SELECTION_ID
+              ? `Fragment #${idx + 1}: selected region must be at least 15 bp.`
+              : `Fragment #${idx + 1}: select a valid DNA construct.`,
         );
       } else {
         valid.push(resolved);
       }
     });
     return { valid, errors };
-  }, [parts, dnaConstructs]);
+  }, [parts, dnaConstructs, selectionsByConstructId]);
 
   const handleSelectMethod = (nextMethod: SeamlessHomologyMethod) => {
     setMethod(nextMethod);
@@ -261,6 +349,7 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         parts: resolvedParts.valid,
         overlapLength: autoOverlap ? undefined : overlapLength,
         targetOverlapTm,
+        junctionOverlapModes: junctionModes,
         outputTopology: topology,
         thermo: { polymerase },
         productName: productName.trim() || "Gibson_Assembly",
@@ -278,6 +367,7 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     autoOverlap,
     overlapLength,
     targetOverlapTm,
+    junctionModes,
     topology,
     polymerase,
     productName,
@@ -595,6 +685,10 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
           <div className="space-y-2">
             {parts.map((part, idx) => {
               const selectedConstruct = dnaConstructs.find((c) => c.id === part.constructId);
+              const selOpts = computeConstructSelectionOptions(
+                selectedConstruct,
+                selectedConstruct ? selectionsByConstructId[selectedConstruct.id] : null,
+              );
               const selectedFeat = selectedConstruct?.features.find(
                 (f) => f.id === part.featureId,
               );
@@ -602,9 +696,13 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                 part.sourceType === "custom"
                   ? cleanDnaInput(part.customSequence).length
                   : selectedConstruct
-                    ? selectedFeat
-                      ? getFeatureSpan(selectedFeat, selectedConstruct.sequence.length).length
-                      : selectedConstruct.sequence.length
+                    ? part.featureId === GIBSON_SELECTION_ID && selOpts.selection
+                      ? selOpts.selection.length
+                      : part.featureId === GIBSON_INVERSE_SELECTION_ID && selOpts.inverse
+                        ? selOpts.inverse.length
+                        : selectedFeat
+                          ? getFeatureSpan(selectedFeat, selectedConstruct.sequence.length).length
+                          : selectedConstruct.sequence.length
                     : 0;
 
               return (
@@ -626,6 +724,18 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                     >
                       {idx + 1}
                     </span>
+
+                    {/* Fragment Color Swatch (click to cycle color) */}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updatePart(part.uid, { color: cycleFragmentColor(part.color) })
+                      }
+                      aria-label={`Change color for fragment ${idx + 1}`}
+                      title="Fragment label color (click to cycle)"
+                      className="w-4 h-4 rounded-xs shrink-0 border border-black/20 shadow-2xs cursor-pointer transition-transform hover:scale-110"
+                      style={{ backgroundColor: part.color }}
+                    />
 
                     <div className={`flex items-center rounded-md border ${t.border} overflow-hidden text-[11px] shrink-0`}>
                       <button
@@ -698,6 +808,18 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                           className={`flex-1 min-w-[160px] rounded-lg border px-2.5 py-1.5 text-xs outline-none ${t.select}`}
                         >
                           <option value="">Entire construct</option>
+                          {selOpts.selection && (
+                            <option value={GIBSON_SELECTION_ID}>
+                              Selection ({selOpts.selection.displayRange},{" "}
+                              {selOpts.selection.length.toLocaleString()} bp)
+                            </option>
+                          )}
+                          {selOpts.inverse && (
+                            <option value={GIBSON_INVERSE_SELECTION_ID}>
+                              Inverse selection ({selOpts.inverse.displayRange},{" "}
+                              {selOpts.inverse.length.toLocaleString()} bp)
+                            </option>
+                          )}
                           {(selectedConstruct?.features ?? []).map((f) => {
                             const span = getFeatureSpan(
                               f,
@@ -726,6 +848,18 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                     <span className={`font-mono tabular-nums text-[11px] px-2 py-0.5 rounded ${t.isDark ? "bg-white/5 text-slate-300" : "bg-slate-100 text-slate-700"}`}>
                       {formatBp(partLen)}
                     </span>
+
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(part.isVector)}
+                      onClick={() => toggleVectorPart(part.uid)}
+                      title="Mark as Vector (automatically makes this fragment's primers flush with no hanging tails)"
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                        part.isVector ? t.pillActive : t.pillIdle
+                      }`}
+                    >
+                      Vector
+                    </button>
 
                     <button
                       type="button"
@@ -797,6 +931,64 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         <ErrorBanner error={simulation.error} theme={theme} />
         {simulation.result && (
           <WarningsBanner warnings={simulation.result.warnings} theme={theme} />
+        )}
+
+        {/* Construct Schematic & Clickable Primer Overhang Diagram */}
+        {parts.length >= 2 && (
+          <GibsonAssemblyDiagram
+            fragments={parts.map<DiagramFragmentInfo>((part, idx) => {
+              const selectedConstruct = dnaConstructs.find(
+                (c) => c.id === part.constructId,
+              );
+              const selOpts = computeConstructSelectionOptions(
+                selectedConstruct,
+                selectedConstruct
+                  ? selectionsByConstructId[selectedConstruct.id]
+                  : null,
+              );
+              const selectedFeat = selectedConstruct?.features.find(
+                (f) => f.id === part.featureId,
+              );
+              const lengthBp =
+                part.sourceType === "custom"
+                  ? cleanDnaInput(part.customSequence).length
+                  : selectedConstruct
+                    ? part.featureId === GIBSON_SELECTION_ID && selOpts.selection
+                      ? selOpts.selection.length
+                      : part.featureId === GIBSON_INVERSE_SELECTION_ID && selOpts.inverse
+                        ? selOpts.inverse.length
+                        : selectedFeat
+                          ? getFeatureSpan(selectedFeat, selectedConstruct.sequence.length).length
+                          : selectedConstruct.sequence.length
+                    : 0;
+              const label =
+                part.sourceType === "custom"
+                  ? part.customName.trim() || `Part_${idx + 1}`
+                  : selectedConstruct
+                    ? part.featureId === GIBSON_SELECTION_ID
+                      ? `${selectedConstruct.name} (sel)`
+                      : part.featureId === GIBSON_INVERSE_SELECTION_ID
+                        ? `${selectedConstruct.name} (${part.isVector ? "vec" : "inv"})`
+                        : selectedFeat
+                          ? selectedFeat.name
+                          : selectedConstruct.name
+                    : `Part_${idx + 1}`;
+              return {
+                uid: part.uid,
+                index: idx,
+                label,
+                lengthBp,
+                color: part.color,
+                isVector: Boolean(part.isVector),
+                reverseComplement: part.reverseComplement,
+              };
+            })}
+            junctions={simulation.result?.junctions ?? []}
+            junctionModes={junctionModes}
+            outputTopology={topology}
+            theme={t}
+            onTogglePrimer={handleToggleJunctionPrimer}
+          />
         )}
 
         {/* Seamless Junction Preview */}

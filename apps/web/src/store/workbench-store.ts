@@ -1308,6 +1308,7 @@ export interface WorkbenchState {
   openTabIds: string[];
   activeConstructId: string | null;
   selection: BaseSelection | null;
+  selectionsByConstructId: Record<string, BaseSelection | null>;
   directEditMode: boolean;
   cursorBp: number | null;
   selectedFeatureId: string | null;
@@ -1711,6 +1712,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         : [],
   activeConstructId: initialActiveId,
   selection: null,
+  selectionsByConstructId: {},
   directEditMode: false,
   cursorBp: null,
   selectedFeatureId: null,
@@ -1934,11 +1936,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const openTabIds = state.openTabIds.includes(id)
         ? state.openTabIds
         : [...state.openTabIds, id];
+      const savedSel = state.selectionsByConstructId[id] ?? null;
+      const len = target.sequence.length;
+      const restoredSel =
+        savedSel &&
+        len > 0 &&
+        savedSel.start >= 0 &&
+        savedSel.start <= len &&
+        savedSel.end >= 0 &&
+        savedSel.end <= len &&
+        savedSel.start !== savedSel.end
+          ? savedSel
+          : null;
       // Preserve user's preferred mapMode when viewing a linear construct
       return {
         activeConstructId: id,
         openTabIds,
-        selection: null,
+        selection: restoredSel,
         cursorBp: null,
         selectedFeatureId: null,
         pendingScrollBp: null,
@@ -1980,10 +1994,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         nextActive =
           nextTabs[Math.min(idx, nextTabs.length - 1)] ?? nextTabs[0] ?? null;
       }
+      const nextTarget = nextActive
+        ? state.constructs.find((c) => c.id === nextActive)
+        : null;
+      const savedSel = nextActive
+        ? (state.selectionsByConstructId[nextActive] ?? null)
+        : null;
+      const len = nextTarget?.sequence.length ?? 0;
+      const restoredSel =
+        savedSel &&
+        len > 0 &&
+        savedSel.start >= 0 &&
+        savedSel.start <= len &&
+        savedSel.end >= 0 &&
+        savedSel.end <= len &&
+        savedSel.start !== savedSel.end
+          ? savedSel
+          : null;
       return {
         openTabIds: nextTabs,
         activeConstructId: nextActive,
-        selection: null,
+        selection: restoredSel,
         cursorBp: null,
         selectedFeatureId: null,
         pendingScrollBp: null,
@@ -1992,7 +2023,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     schedulePersistDocs(get, set);
   },
 
-  setSelection: (selection) => set({ selection }),
+  setSelection: (selection) =>
+    set((state) => ({
+      selection,
+      selectionsByConstructId: state.activeConstructId
+        ? { ...state.selectionsByConstructId, [state.activeConstructId]: selection }
+        : state.selectionsByConstructId,
+    })),
 
   setDirectEditMode: (enabled) => {
     const state = get();
@@ -2041,10 +2078,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (normEnd > len) normEnd = len;
     if (normEnd < 0) normEnd = 0;
     const wraps = wrapsOrigin ?? normStart > normEnd;
-    set({
-      selection: { start: normStart, end: normEnd, wrapsOrigin: wraps },
+    const nextSel: BaseSelection = { start: normStart, end: normEnd, wrapsOrigin: wraps };
+    set((state) => ({
+      selection: nextSel,
+      selectionsByConstructId: state.activeConstructId
+        ? { ...state.selectionsByConstructId, [state.activeConstructId]: nextSel }
+        : state.selectionsByConstructId,
       ...(scroll ? { pendingScrollBp: normStart } : {}),
-    });
+    }));
   },
 
   setSelectedFeatureId: (id) => set({ selectedFeatureId: id }),
