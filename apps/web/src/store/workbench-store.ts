@@ -1309,6 +1309,7 @@ export interface WorkbenchState {
   activeConstructId: string | null;
   selection: BaseSelection | null;
   selectionsByConstructId: Record<string, BaseSelection | null>;
+  manualTranslationsByConstruct: Record<string, Feature[]>;
   directEditMode: boolean;
   cursorBp: number | null;
   selectedFeatureId: string | null;
@@ -1416,6 +1417,8 @@ export interface WorkbenchState {
   openConstructByName: (name: string) => void;
   closeTab: (id: string) => void;
   setSelection: (selection: BaseSelection | null) => void;
+  addManualTranslation: (constructId: string, feature: Feature) => void;
+  clearManualTranslations: (constructId: string) => void;
   setDirectEditMode: (enabled: boolean) => void;
   setCursorBp: (bp: number | null) => void;
   selectRange: (start: number, end: number, wrapsOrigin?: boolean, scroll?: boolean) => void;
@@ -1713,6 +1716,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activeConstructId: initialActiveId,
   selection: null,
   selectionsByConstructId: {},
+  manualTranslationsByConstruct: {},
   directEditMode: false,
   cursorBp: null,
   selectedFeatureId: null,
@@ -2029,6 +2033,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       selectionsByConstructId: state.activeConstructId
         ? { ...state.selectionsByConstructId, [state.activeConstructId]: selection }
         : state.selectionsByConstructId,
+    })),
+
+  addManualTranslation: (constructId, feature) =>
+    set((state) => {
+      const list = state.manualTranslationsByConstruct[constructId] ?? [];
+      const deduped = list.filter((f) => f.id !== feature.id);
+      return {
+        manualTranslationsByConstruct: {
+          ...state.manualTranslationsByConstruct,
+          [constructId]: [...deduped, feature],
+        },
+      };
+    }),
+
+  clearManualTranslations: (constructId) =>
+    set((state) => ({
+      manualTranslationsByConstruct: {
+        ...state.manualTranslationsByConstruct,
+        [constructId]: [],
+      },
     })),
 
   setDirectEditMode: (enabled) => {

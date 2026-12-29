@@ -37,6 +37,7 @@ import {
   type CutSite,
   type Feature,
   type Primer,
+  classifyVariants,
   reverseComplement,
   sliceCircular,
   translateDna,
@@ -102,6 +103,13 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
 
   const setSelection = useWorkbenchStore((s) => s.setSelection);
+  const manualTranslationsByConstruct = useWorkbenchStore(
+    (s) => s.manualTranslationsByConstruct,
+  );
+  const addManualTranslation = useWorkbenchStore((s) => s.addManualTranslation);
+  const clearManualTranslations = useWorkbenchStore(
+    (s) => s.clearManualTranslations,
+  );
   const addPrimerToActive = useWorkbenchStore((s) => s.addPrimerToActive);
   const removePrimerFromActive = useWorkbenchStore((s) => s.removePrimerFromActive);
   const setDirectEditMode = useWorkbenchStore((s) => s.setDirectEditMode);
@@ -165,8 +173,6 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     source: "map" | "sequence";
   } | null>(null);
   const [selectedPrimerId, setSelectedPrimerId] = useState<string | null>(null);
-  const [manualTranslationsByConstruct, setManualTranslationsByConstruct] =
-    useState<Record<string, Feature[]>>({});
 
   const isDark = theme === "dark";
   const verificationReport = construct
@@ -214,6 +220,22 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     }),
     [sequenceTracks, uniqueCuttersOnly],
   );
+
+  // Live-reclassify attached alignment variants against both construct features and any manual selection translations
+  const classifiedAlignments = useMemo(() => {
+    if (!construct || construct.alignments.length === 0) {
+      return construct?.alignments ?? [];
+    }
+    const extra = manualTranslationsByConstruct[construct.id];
+    const effectiveConstruct: Construct =
+      extra && extra.length > 0
+        ? { ...construct, features: [...construct.features, ...extra] }
+        : construct;
+    return construct.alignments.map((aln) => ({
+      ...aln,
+      variants: classifyVariants(effectiveConstruct, aln.variants),
+    }));
+  }, [construct, manualTranslationsByConstruct]);
 
   // Track container width to enforce >= 280px min split pane widths
   useEffect(() => {
@@ -684,20 +706,25 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
             ]
           : [{ start: selection.start, end: selection.end }];
 
+      const matchedFeature = construct.features.find((f) => {
+        if (f.segments.length === 0) return false;
+        const fStart = f.segments[0].start;
+        const fEnd = f.segments[f.segments.length - 1].end;
+        return fStart === selection.start && fEnd === selection.end;
+      });
+
       const syntheticFeature: Feature = {
         id: `manual-tr-${selection.start}-${selection.end}-${strand}`,
-        name: `Selection (${strand === 1 ? "Sense +" : "Antisense −"})`,
+        name:
+          matchedFeature?.name ??
+          `Selection (${strand === 1 ? "Sense +" : "Antisense −"})`,
         type: "CDS",
         segments,
         strand,
         color: strand === 1 ? "#6366F1" : "#8B5CF6",
       };
 
-      setManualTranslationsByConstruct((prev) => {
-        const list = prev[construct.id] ?? [];
-        const deduped = list.filter((f) => f.id !== syntheticFeature.id);
-        return { ...prev, [construct.id]: [...deduped, syntheticFeature] };
-      });
+      addManualTranslation(construct.id, syntheticFeature);
 
       if (sequenceTracks.translation === "none") {
         updateSequenceTracks({ translation: "cds" });
@@ -722,6 +749,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
       selection,
       sequenceTracks.translation,
       updateSequenceTracks,
+      addManualTranslation,
       addToast,
       copyToClipboard,
     ],
@@ -891,10 +919,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           danger: true,
           separatorBefore: true,
           onSelect: () => {
-            setManualTranslationsByConstruct((prev) => ({
-              ...prev,
-              [construct.id]: [],
-            }));
+            clearManualTranslations(construct.id);
           },
         });
       }
@@ -1015,6 +1040,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     handleQuickAddPrimer,
     handleTranslateSelection,
     manualTranslationsByConstruct,
+    clearManualTranslations,
     removePrimerFromActive,
     selectedPrimerId,
     addToast,
@@ -1834,7 +1860,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               ref={sequenceRef}
               construct={construct}
               cutSites={cutSites}
-              alignments={construct.alignments}
+              alignments={classifiedAlignments}
               extraTranslationFeatures={manualTranslationsByConstruct[construct.id]}
               selection={selection}
               selectedFeatureId={selectedFeatureId}

@@ -359,9 +359,22 @@ function decodeFeaturesXml(
     const segEls = extractTopLevelElements(el.body, "Segment");
     const segments: FeatureSegment[] = [];
     let color: string | undefined;
+    let hasSnapGeneTranslation =
+      el.attrs.translated === "1" ||
+      el.attrs.translated === "true" ||
+      el.attrs.translate === "1" ||
+      el.attrs.translate === "true";
 
     for (const segEl of segEls) {
       if (segEl.attrs.type === "gap") continue;
+      if (
+        segEl.attrs.translated === "1" ||
+        segEl.attrs.translated === "true" ||
+        segEl.attrs.translate === "1" ||
+        segEl.attrs.translate === "true"
+      ) {
+        hasSnapGeneTranslation = true;
+      }
       if (!color && segEl.attrs.color) {
         color = resolveColor(segEl.attrs.color, type);
       }
@@ -412,7 +425,15 @@ function decodeFeaturesXml(
     const translTableStr = Object.hasOwn(qualifiers, "transl_table")
       ? qualifiers.transl_table?.[0]
       : undefined;
-    const translationTable = translTableStr ? parseInt(translTableStr, 10) : undefined;
+    const parsedTranslTable = translTableStr ? parseInt(translTableStr, 10) : undefined;
+    const translationTable =
+      parsedTranslTable && !Number.isNaN(parsedTranslTable)
+        ? parsedTranslTable
+        : hasSnapGeneTranslation ||
+            (Object.hasOwn(qualifiers, "translation") &&
+              (qualifiers.translation?.length ?? 0) > 0)
+          ? 1
+          : undefined;
 
     if (!color) {
       color = defaultFeatureColor(type);

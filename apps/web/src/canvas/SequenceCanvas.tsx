@@ -294,7 +294,19 @@ export function buildCdsIntervals(
 ): CdsInterval[] {
   const list: CdsInterval[] = [];
   for (const f of features) {
-    if (f.type !== "CDS" && f.type !== "gene" && f.type !== "reporter") continue;
+    const hasTranslationQualifier = Boolean(
+      f.qualifiers &&
+        Array.isArray(f.qualifiers.translation) &&
+        f.qualifiers.translation.length > 0,
+    );
+    const isTranslatedFeature =
+      f.type === "CDS" ||
+      f.type === "gene" ||
+      f.type === "reporter" ||
+      f.type === "resistance" ||
+      f.translationTable !== undefined ||
+      hasTranslationQualifier;
+    if (!isTranslatedFeature) continue;
     const strand: 1 | -1 = f.strand === -1 ? -1 : 1;
     const spans = getLinearFeatureSpans(f, seqLength);
     const wrapsOrigin =
@@ -2632,16 +2644,19 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 }
               }
 
-              // SNP / Indel diffs on this read (using WCAG AA mismatchFill #E11D48 / #C84B00!)
+              // SNP / Indel diffs on this read + translated AA mutation badge when inside a coding feature
               for (const v of rec.variants) {
                 if (v.refPos < rowStartBp || v.refPos >= rowEndBp) continue;
                 const vx = bpToRowX(v.refPos - rowStartBp);
+                const isSilent = v.impact === "silent";
                 const vColor =
-                  v.type === "deletion"
-                    ? t.verificationWarn
-                    : v.type === "insertion"
-                      ? "#7C3AED"
-                      : t.mismatchFill;
+                  isSilent
+                    ? t.verificationOk
+                    : v.type === "deletion"
+                      ? t.verificationWarn
+                      : v.type === "insertion"
+                        ? "#7C3AED"
+                        : t.mismatchFill;
                 ctx.fillStyle = vColor;
                 ctx.fillRect(vx, y, m.charWidth, h);
                 ctx.font = `700 10.5px ${t.fontMono}`;
@@ -2650,6 +2665,31 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 ctx.textBaseline = "middle";
                 const glyph = v.type === "deletion" ? "−" : v.readBase.slice(0, 1) || "*";
                 ctx.fillText(glyph, vx + m.charWidth / 2, y + h / 2 + 0.5);
+
+                if (v.aaChange) {
+                  const aaLabel = v.aaChange;
+                  ctx.font = `700 10px ${t.fontMono}`;
+                  const padX = 4;
+                  const pillW = ctx.measureText(aaLabel).width + padX * 2;
+                  const pillX = vx + m.charWidth + 2;
+                  const maxPillRight = width - 16;
+                  if (pillX + pillW <= maxPillRight) {
+                    const pillBg = isSilent
+                      ? withAlpha(t.verificationOk, t.mode === "dark" ? 0.3 : 0.2)
+                      : withAlpha(vColor, t.mode === "dark" ? 0.85 : 0.9);
+                    traceRoundedRect(ctx, pillX, y + 0.5, pillW, h - 1, 3);
+                    ctx.fillStyle = pillBg;
+                    ctx.fill();
+                    ctx.fillStyle = isSilent
+                      ? t.mode === "dark"
+                        ? "#A7F3D0"
+                        : "#065F46"
+                      : getContrastTextColor(vColor);
+                    ctx.textAlign = "left";
+                    ctx.textBaseline = "middle";
+                    ctx.fillText(aaLabel, pillX + padX, y + h / 2 + 0.5);
+                  }
+                }
               }
             });
           }

@@ -20,6 +20,7 @@ import {
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
   alignPairwise,
+  classifyVariants,
   detectMixedPeaks,
   parseFasta,
   parseFastq,
@@ -405,6 +406,17 @@ export const VerificationPanel: React.FC<
   };
 
   const constructId = construct?.id ?? "__none__";
+  const manualTranslations = useWorkbenchStore((s) =>
+    construct ? s.manualTranslationsByConstruct[construct.id] : undefined,
+  );
+  const effectiveConstruct = useMemo<Construct | null>(() => {
+    if (!construct) return null;
+    if (!manualTranslations || manualTranslations.length === 0) return construct;
+    return {
+      ...construct,
+      features: [...construct.features, ...manualTranslations],
+    };
+  }, [construct, manualTranslations]);
   const prevConstructIdRef = useRef<string>(constructId);
   const prevStoredReportRef = useRef<VerificationReport | null | undefined>(
     storedVerificationReport
@@ -652,9 +664,12 @@ export const VerificationPanel: React.FC<
         if (!dedup.has(key)) dedup.set(key, v);
       }
     }
-    const variants = Array.from(dedup.values()).sort(
+    const rawVariants = Array.from(dedup.values()).sort(
       (a, b) => a.refPos - b.refPos || a.id.localeCompare(b.id)
     );
+    const variants = effectiveConstruct
+      ? classifyVariants(effectiveConstruct, rawVariants)
+      : rawVariants;
     const passedCount = alns.filter((a) => a.passed).length;
     const invStatus = construct.metadata.inventory?.sequenceVerified;
     const status =
@@ -670,7 +685,26 @@ export const VerificationPanel: React.FC<
       passedCount,
       status,
     };
-  }, [construct]);
+  }, [construct, effectiveConstruct]);
+
+  const classifiedReport = useMemo(() => {
+    if (!activeReport) return null;
+    if (!effectiveConstruct) return activeReport.report;
+    const base = activeReport.report;
+    const reclassifiedAlignments = base.alignments.map((aln) => ({
+      ...aln,
+      variants: classifyVariants(effectiveConstruct, aln.variants),
+    }));
+    const reclassifiedVariants = classifyVariants(
+      effectiveConstruct,
+      base.variants,
+    );
+    return {
+      ...base,
+      alignments: reclassifiedAlignments,
+      variants: reclassifiedVariants,
+    };
+  }, [activeReport, effectiveConstruct]);
 
   const effectiveSubMode: "verify" | "contig" = !construct ? "contig" : subMode;
 
@@ -806,15 +840,16 @@ export const VerificationPanel: React.FC<
         }
       }
 
+      const targetConstruct = effectiveConstruct ?? construct;
       if (loadedTraces.length > 0) {
         const nextTraces = [...loadedTraces];
         setTraces(nextTraces);
         setSelectedTraceIdx(0);
-        const report = verifySangerTraces(construct, nextTraces);
+        const report = verifySangerTraces(targetConstruct, nextTraces);
         setActiveReport({ kind: "sanger", report });
       } else if (loadedReads.length > 0) {
         setTraces([]);
-        const report = verifyWholePlasmid(construct, loadedReads);
+        const report = verifyWholePlasmid(targetConstruct, loadedReads);
         setActiveReport({ kind: "whole_plasmid", report });
       } else {
         setErrorMsg("No readable Sanger traces or FASTQ/FASTA reads found.");
@@ -829,10 +864,11 @@ export const VerificationPanel: React.FC<
   const handleLoadDemoSanger = () => {
     setErrorMsg(null);
     setAttachedNotice(false);
-    const demoTrace = buildDemoSangerTrace(construct);
+    const targetConstruct = effectiveConstruct ?? construct;
+    const demoTrace = buildDemoSangerTrace(targetConstruct);
     setTraces([demoTrace]);
     setSelectedTraceIdx(0);
-    const report = verifySangerTraces(construct, [demoTrace]);
+    const report = verifySangerTraces(targetConstruct, [demoTrace]);
     setActiveReport({ kind: "sanger", report });
   };
 
@@ -840,14 +876,15 @@ export const VerificationPanel: React.FC<
     setErrorMsg(null);
     setAttachedNotice(false);
     setTraces([]);
-    const demoReads = buildDemoNanoporeConsensus(construct);
-    const report = verifyWholePlasmid(construct, demoReads);
+    const targetConstruct = effectiveConstruct ?? construct;
+    const demoReads = buildDemoNanoporeConsensus(targetConstruct);
+    const report = verifyWholePlasmid(targetConstruct, demoReads);
     setActiveReport({ kind: "whole_plasmid", report });
   };
 
   const handleAttachToConstruct = () => {
-    if (!activeReport) return;
-    const { report } = activeReport;
+    if (!classifiedReport) return;
+    const report = classifiedReport;
     const status =
       report.status === "verified"
         ? "verified"
@@ -951,7 +988,7 @@ export const VerificationPanel: React.FC<
     }
   };
 
-  const report = activeReport?.report ?? null;
+  const report = classifiedReport;
   const existingAlignmentsCount = construct.alignments.length;
 
   const handleLogVerificationToNote = () => {
@@ -1352,7 +1389,13 @@ export const VerificationPanel: React.FC<
                             {v.aaChange && (
                               <span
                                 className={`font-mono text-xs font-bold ${
-                                  p.isDark ? "text-rose-400" : "text-rose-700"
+                                  v.impact === "silent"
+                                    ? p.isDark
+                                      ? "text-emerald-300"
+                                      : "text-emerald-700"
+                                    : p.isDark
+                                      ? "text-rose-400"
+                                      : "text-rose-700"
                                 }`}
                               >
                                 {v.aaChange}
@@ -1834,7 +1877,13 @@ export const VerificationPanel: React.FC<
                             {v.aaChange && (
                               <span
                                 className={`font-mono text-xs font-bold ${
-                                  p.isDark ? "text-rose-400" : "text-rose-700"
+                                  v.impact === "silent"
+                                    ? p.isDark
+                                      ? "text-emerald-300"
+                                      : "text-emerald-700"
+                                    : p.isDark
+                                      ? "text-rose-400"
+                                      : "text-rose-700"
                                 }`}
                               >
                                 {v.aaChange}

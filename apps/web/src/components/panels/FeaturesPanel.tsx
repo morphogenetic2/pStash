@@ -17,12 +17,14 @@ import {
 import {
   autoAnnotateConstruct,
   reverseComplement,
+  type AnnotationHit,
   type Construct,
   type Feature,
   type FeatureTemplate,
   type FeatureType,
   type Strand,
 } from "@pstash/bio-core";
+import { AutoAnnotateModal } from "./AutoAnnotateModal";
 import type { InspectorPanelProps } from "./types";
 import {
   ALL_FEATURE_TYPES,
@@ -168,6 +170,11 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     kind: "success" | "info";
     text: string;
   } | null>(null);
+  const [pendingAutoAnnotate, setPendingAutoAnnotate] = useState<{
+    candidates: Feature[];
+    hits: AnnotationHit[];
+    customCount: number;
+  } | null>(null);
 
   // Reset search, category filter, form, and banner on construct switch
   useEffect(() => {
@@ -177,6 +184,7 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     setEditingId(null);
     setHighlightedId(null);
     setStatusBanner(null);
+    setPendingAutoAnnotate(null);
   }, [construct.id]);
 
   useEffect(() => {
@@ -262,17 +270,10 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     });
 
     if (result.newFeatures.length > 0) {
-      onUpdateConstruct(
-        result.construct,
-        `Auto-annotated ${result.newFeatures.length} feature(s)`
-      );
-      setStatusBanner({
-        kind: "success",
-        text: `Added ${result.newFeatures.length} feature${
-          result.newFeatures.length === 1 ? "" : "s"
-        } from COMMON_FEATURES${
-          customTemplates.length > 0 ? ` + ${customTemplates.length} custom` : ""
-        }.`,
+      setPendingAutoAnnotate({
+        candidates: result.newFeatures,
+        hits: result.hits,
+        customCount: customTemplates.length,
       });
     } else {
       setStatusBanner({
@@ -280,6 +281,30 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
         text: "All matching features are already annotated on this construct.",
       });
     }
+  };
+
+  const handleApplyAutoAnnotate = (selectedFeatures: Feature[]) => {
+    if (selectedFeatures.length === 0) return;
+    const customCount = pendingAutoAnnotate?.customCount ?? 0;
+    onUpdateConstruct(
+      {
+        ...construct,
+        features: [...construct.features, ...selectedFeatures],
+        metadata: {
+          ...construct.metadata,
+          updatedAt: new Date().toISOString(),
+        },
+      },
+      `Auto-annotated ${selectedFeatures.length} feature(s)`,
+    );
+    setStatusBanner({
+      kind: "success",
+      text: `Added ${selectedFeatures.length} feature${
+        selectedFeatures.length === 1 ? "" : "s"
+      } from COMMON_FEATURES${
+        customCount > 0 ? ` + ${customCount} custom` : ""
+      }.`,
+    });
   };
 
   const openAddForm = () => {
@@ -1014,6 +1039,18 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
           })
         )}
       </div>
+
+      <AutoAnnotateModal
+        isOpen={Boolean(pendingAutoAnnotate)}
+        isDark={p.isDark}
+        constructName={construct.name}
+        seqLength={seqLen}
+        candidates={pendingAutoAnnotate?.candidates ?? []}
+        hits={pendingAutoAnnotate?.hits ?? []}
+        onPreviewRange={(start, end) => onSelectRange(start, end)}
+        onClose={() => setPendingAutoAnnotate(null)}
+        onApply={handleApplyAutoAnnotate}
+      />
     </div>
   );
 };

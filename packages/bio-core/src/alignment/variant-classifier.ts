@@ -23,12 +23,20 @@ function mod(n: number, m: number): number {
 export function isCodingFeature(feature: Feature): boolean {
   if (
     feature.type === "CDS" ||
+    feature.type === "gene" ||
     feature.type === "reporter" ||
     feature.type === "resistance"
   ) {
     return true;
   }
-  if (feature.type === "gene" && feature.translationTable !== undefined) {
+  if (feature.translationTable !== undefined) {
+    return true;
+  }
+  if (
+    feature.qualifiers &&
+    Array.isArray(feature.qualifiers.translation) &&
+    feature.qualifiers.translation.length > 0
+  ) {
     return true;
   }
   return false;
