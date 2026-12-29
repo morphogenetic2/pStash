@@ -144,6 +144,7 @@ export interface SequenceCanvasProps {
   cutSites?: CutSite[];
   alignments?: AlignmentRecord[];
   alignedReads?: AlignmentResult[];
+  extraTranslationFeatures?: readonly Feature[];
   selection?: SequenceSelection | null;
   selectedFeatureId?: string | null;
   searchHighlights?: SequenceSearchHighlight[];
@@ -214,14 +215,31 @@ interface ScrollState {
   glideDurationMs: number;
 }
 
+interface CodonHitData {
+  startBp: number;
+  endBp: number;
+  phase: number;
+  laneIndex: number;
+}
+
 interface DragState {
   mode: "none" | "select" | "scrollbar";
   anchorBp: number;
+  codonAnchor?: CodonHitData;
   scrollbarStartY: number;
   scrollbarStartTop: number;
   lastPointerX: number;
   lastPointerY: number;
   moved: boolean;
+}
+
+function snapBpToCodonStart(bp: number, phase: number, seqLength: number): number {
+  if (seqLength <= 0) return 0;
+  const clamped = Math.max(0, Math.min(seqLength - 1, bp));
+  const diff = (((clamped - phase) % 3) + 3) % 3;
+  const candidate = clamped - diff;
+  if (candidate < 0) return phase < seqLength ? phase : 0;
+  return candidate;
 }
 
 interface HoverInfo {
@@ -523,6 +541,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       cutSites = [],
       alignments,
       alignedReads = [],
+      extraTranslationFeatures,
       selection = null,
       selectedFeatureId = null,
       searchHighlights,
@@ -606,6 +625,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const featureHitsRef = useRef<RectHitTarget<Feature>[]>([]);
     const enzymeHitsRef = useRef<RectHitTarget<CutSite>[]>([]);
     const primerHitsRef = useRef<RectHitTarget<PrecomputedPrimer>[]>([]);
+    const codonHitsRef = useRef<RectHitTarget<CodonHitData>[]>([]);
     const scrollbarThumbRef = useRef<{
       x: number;
       y: number;
@@ -665,8 +685,15 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
     // Precompute CDS intervals for CDS-aligned translation mode (including circular origin boundary metadata!)
     const cdsIntervals = useMemo<CdsInterval[]>(
-      () => buildCdsIntervals(construct.features, construct.topology, seqLength),
-      [construct.features, construct.topology, seqLength]
+      () =>
+        buildCdsIntervals(
+          extraTranslationFeatures && extraTranslationFeatures.length > 0
+            ? [...construct.features, ...extraTranslationFeatures]
+            : construct.features,
+          construct.topology,
+          seqLength,
+        ),
+      [construct.features, extraTranslationFeatures, construct.topology, seqLength]
     );
 
     // Precompute lane-packed features
@@ -1567,6 +1594,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const featureHits: RectHitTarget<Feature>[] = [];
         const enzymeHits: RectHitTarget<CutSite>[] = [];
         const primerHits: RectHitTarget<PrecomputedPrimer>[] = [];
+        const codonHits: RectHitTarget<CodonHitData>[] = [];
 
         const bpToRowX = (col: number) =>
           colToPixelX(col, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx);
@@ -1998,6 +2026,24 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               traceRoundedRect(ctx, x1, y, boxW, h, 3);
               ctx.fillStyle = bg;
               ctx.fill();
+
+              const codonStart = Math.max(0, startBp);
+              const codonEnd = Math.min(p.seqLength, startBp + 3);
+              if (codonEnd > codonStart) {
+                codonHits.push({
+                  id: `codon-${laneIndex}-${codonStart}`,
+                  x: x1,
+                  y,
+                  width: boxW,
+                  height: h,
+                  data: {
+                    startBp: codonStart,
+                    endBp: codonEnd,
+                    phase: ((codonStart % 3) + 3) % 3,
+                    laneIndex,
+                  },
+                });
+              }
 
               // Render AA glyph on whichever row holds >= 2 bases of the codon (no duplicates, no missing wrapped codons!)
               if (basesInThisRow >= 2) {
@@ -2612,6 +2658,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         featureHitsRef.current = featureHits;
         enzymeHitsRef.current = enzymeHits;
         primerHitsRef.current = primerHits;
+        codonHitsRef.current = codonHits;
 
         // 10. Interactive Custom Vertical Scrollbar (hover highlight + track-click support!)
         if (maxScroll > 0) {
@@ -2893,6 +2940,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       cutSites,
       alignments,
       alignedReads,
+      extraTranslationFeatures,
       selection,
       selectedFeatureId,
       searchHighlights,
@@ -3153,8 +3201,71 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
+        const codonHit = hitTestRects(x, y, codonHitsRef.current, 1);
         const bp = pointToBp(x, y);
         const seqLenVal = propsRef.current.seqLength;
+        if (codonHit && seqLenVal > 0) {
+          const cData = codonHit.data;
+          if (e.shiftKey) {
+            const anchor =
+              selectionAnchorRef.current ??
+              activeSelectionRef.current?.start ??
+              cData.startBp;
+            const anchorCodonStart = snapBpToCodonStart(anchor, cData.phase, seqLenVal);
+            const anchorCodonEnd = Math.min(seqLenVal, anchorCodonStart + 3);
+            const s = Math.min(anchorCodonStart, cData.startBp);
+            const en = Math.min(seqLenVal, Math.max(anchorCodonEnd, cData.endBp));
+            const nextSel: SequenceSelection = {
+              start: s,
+              end: en,
+              wrapsOrigin: false,
+            };
+            selectionAnchorRef.current = cData.startBp >= anchorCodonStart ? s : en;
+            selectionFocusRef.current = cData.startBp >= anchorCodonStart ? en : s;
+            activeSelectionRef.current = nextSel;
+            emitThrottledSelection(nextSel, true);
+            dragRef.current = {
+              mode: "select",
+              anchorBp: anchorCodonStart,
+              codonAnchor: {
+                startBp: anchorCodonStart,
+                endBp: anchorCodonEnd,
+                phase: cData.phase,
+                laneIndex: cData.laneIndex,
+              },
+              scrollbarStartY: y,
+              scrollbarStartTop: scrollRef.current.scrollTop,
+              lastPointerX: x,
+              lastPointerY: y,
+              moved: true,
+            };
+            scheduleRender();
+            return;
+          }
+
+          const nextSel: SequenceSelection = {
+            start: cData.startBp,
+            end: cData.endBp,
+            wrapsOrigin: false,
+          };
+          selectionAnchorRef.current = cData.startBp;
+          selectionFocusRef.current = cData.endBp;
+          activeSelectionRef.current = nextSel;
+          emitThrottledSelection(nextSel, false);
+          dragRef.current = {
+            mode: "select",
+            anchorBp: cData.startBp,
+            codonAnchor: cData,
+            scrollbarStartY: y,
+            scrollbarStartTop: scrollRef.current.scrollTop,
+            lastPointerX: x,
+            lastPointerY: y,
+            moved: false,
+          };
+          scheduleRender();
+          return;
+        }
+
         if (e.shiftKey && seqLenVal > 0) {
           const anchor =
             selectionAnchorRef.current ??
@@ -3243,6 +3354,32 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         if (drag.mode === "select") {
           const bp = pointToBp(x, y);
+          if (drag.codonAnchor) {
+            const cAnchor = drag.codonAnchor;
+            const hitCodon = hitTestRects(x, y, codonHitsRef.current, 1);
+            const targetStart =
+              hitCodon && hitCodon.data.laneIndex === cAnchor.laneIndex
+                ? hitCodon.data.startBp
+                : snapBpToCodonStart(bp, cAnchor.phase, propsRef.current.seqLength);
+            const targetEnd = Math.min(propsRef.current.seqLength, targetStart + 3);
+            if (targetStart !== cAnchor.startBp) {
+              drag.moved = true;
+            }
+            const s = Math.min(cAnchor.startBp, targetStart);
+            const en = Math.min(propsRef.current.seqLength, Math.max(cAnchor.endBp, targetEnd));
+            const nextSel: SequenceSelection = {
+              start: s,
+              end: en,
+              wrapsOrigin: false,
+            };
+            selectionAnchorRef.current = targetStart >= cAnchor.startBp ? nextSel.start : nextSel.end;
+            selectionFocusRef.current = targetStart >= cAnchor.startBp ? nextSel.end : nextSel.start;
+            activeSelectionRef.current = nextSel;
+            emitThrottledSelection(nextSel, false);
+            scheduleRender();
+            return;
+          }
+
           if (bp !== drag.anchorBp || Math.abs(y - drag.scrollbarStartY) > 3) {
             drag.moved = true;
           }
@@ -3302,6 +3439,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
         const feat = hitTestRects(x, y, featureHitsRef.current, 1);
         const pr = hitTestRects(x, y, primerHitsRef.current, 2);
+        const codon = hitTestRects(x, y, codonHitsRef.current, 1);
         const variant = propsRef.current.variantByPos.get(bp);
 
         hoverRef.current = {
@@ -3320,7 +3458,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           propsRef.current.onHoverPositionChange?.(bp);
         }
 
-        canvas.style.cursor = enz || feat || pr ? "pointer" : "text";
+        canvas.style.cursor = enz || feat || pr || codon ? "pointer" : "text";
         scheduleRender();
       },
       [emitThrottledSelection, pointToBp, scheduleRender]
@@ -3355,6 +3493,16 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         if (drag.mode === "select" && drag.moved) {
           lastClickTargetRef.current = null;
           emitThrottledSelection(activeSelectionRef.current, true);
+        } else if (drag.mode === "select" && !drag.moved && drag.codonAnchor) {
+          lastClickTargetRef.current = null;
+          const sel: SequenceSelection = {
+            start: drag.codonAnchor.startBp,
+            end: drag.codonAnchor.endBp,
+            wrapsOrigin: false,
+          };
+          activeSelectionRef.current = sel;
+          emitThrottledSelection(sel, true);
+          canvas.focus({ preventScroll: true });
         } else if (drag.mode === "select" && !drag.moved) {
           const prevTarget = lastClickTargetRef.current;
           const nowTs = performance.now();
@@ -3440,6 +3588,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         drag.mode = "none";
         drag.moved = false;
+        drag.codonAnchor = undefined;
         if (canvas.hasPointerCapture(e.pointerId)) {
           canvas.releasePointerCapture(e.pointerId);
         }
@@ -3456,6 +3605,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const wasSelecting = drag.mode === "select" && drag.moved;
         drag.mode = "none";
         drag.moved = false;
+        drag.codonAnchor = undefined;
         const canvas = canvasRef.current;
         if (
           canvas &&

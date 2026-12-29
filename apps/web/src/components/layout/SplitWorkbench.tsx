@@ -165,6 +165,8 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     source: "map" | "sequence";
   } | null>(null);
   const [selectedPrimerId, setSelectedPrimerId] = useState<string | null>(null);
+  const [manualTranslationsByConstruct, setManualTranslationsByConstruct] =
+    useState<Record<string, Feature[]>>({});
 
   const isDark = theme === "dark";
   const verificationReport = construct
@@ -650,6 +652,81 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     ],
   );
 
+  const handleTranslateSelection = useCallback(
+    (strand: 1 | -1) => {
+      if (!construct || !selection || construct.moleculeType === "protein") return;
+      const isCircular = construct.topology === "circular";
+      const isRna = construct.moleculeType === "RNA";
+      const wraps =
+        selection.wrapsOrigin ?? (isCircular && selection.start > selection.end);
+      const rawSeq = wraps
+        ? sliceCircular(construct.sequence, selection.start, selection.end)
+        : selection.start <= selection.end
+          ? construct.sequence.slice(selection.start, selection.end)
+          : "";
+      if (rawSeq.length < 3) {
+        addToast({
+          kind: "warning",
+          title: "Selection is shorter than 1 codon (3 bp)",
+          description: "Select at least 3 bases to translate.",
+        });
+        return;
+      }
+
+      const seqToTranslate =
+        strand === 1 ? rawSeq : reverseComplement(rawSeq, isRna);
+      const aa = translateDna(seqToTranslate, { frame: 0 });
+      const segments =
+        wraps && isCircular
+          ? [
+              { start: selection.start, end: construct.sequence.length },
+              { start: 0, end: selection.end },
+            ]
+          : [{ start: selection.start, end: selection.end }];
+
+      const syntheticFeature: Feature = {
+        id: `manual-tr-${selection.start}-${selection.end}-${strand}`,
+        name: `Selection (${strand === 1 ? "Sense +" : "Antisense −"})`,
+        type: "CDS",
+        segments,
+        strand,
+        color: strand === 1 ? "#6366F1" : "#8B5CF6",
+      };
+
+      setManualTranslationsByConstruct((prev) => {
+        const list = prev[construct.id] ?? [];
+        const deduped = list.filter((f) => f.id !== syntheticFeature.id);
+        return { ...prev, [construct.id]: [...deduped, syntheticFeature] };
+      });
+
+      if (sequenceTracks.translation === "none") {
+        updateSequenceTracks({ translation: "cds" });
+      }
+
+      addToast({
+        kind: "success",
+        title: `Translated selection (${strand === 1 ? "Sense +" : "Antisense −"})`,
+        description: `${aa.length} aa (${rawSeq.length} bp) shown on sequence view`,
+        action: {
+          label: "Copy AA",
+          onClick: () =>
+            void copyToClipboard(
+              aa,
+              `${aa.length} aa (${strand === 1 ? "Sense" : "Antisense"})`,
+            ),
+        },
+      });
+    },
+    [
+      construct,
+      selection,
+      sequenceTracks.translation,
+      updateSequenceTracks,
+      addToast,
+      copyToClipboard,
+    ],
+  );
+
   // Build right-click context menu items for Map & Sequence canvases
   const canvasMenuItems = useMemo<ContextMenuItem[]>(() => {
     if (!canvasMenu || !construct) return [];
@@ -726,19 +803,6 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               void copyToClipboard(aa, `${aa.length} aa translation`);
             },
           },
-          {
-            id: "add-primer-sense",
-            label: "Add Sense",
-            icon: <Plus className="w-3.5 h-3.5" />,
-            separatorBefore: true,
-            onSelect: () => handleQuickAddPrimer(1),
-          },
-          {
-            id: "add-primer-antisense",
-            label: "Add Antisense",
-            icon: <Plus className="w-3.5 h-3.5" />,
-            onSelect: () => handleQuickAddPrimer(-1),
-          },
         );
       }
     }
@@ -756,25 +820,89 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
 
     if (!isProtein && (selectedSeq || removablePrimer)) {
       items.push({
-        id: "remove-selected-primer",
-        label: removablePrimer
-          ? `Remove Selected Primer (${removablePrimer.name})`
-          : "Remove Selected Primer",
-        icon: <Trash2 className="w-3.5 h-3.5" />,
-        danger: true,
-        disabled: !removablePrimer,
-        separatorBefore: !selectedSeq && items.length > 0,
-        onSelect: () => {
-          if (!removablePrimer) return;
-          removePrimerFromActive(removablePrimer.id);
-          setSelectedPrimerId((prev) =>
-            prev === removablePrimer.id ? null : prev,
-          );
-          addToast({
-            kind: "info",
-            title: `Removed primer ${removablePrimer.name}`,
-          });
+        id: "primers-menu",
+        label: "Primers",
+        icon: <Plus className="w-3.5 h-3.5" />,
+        separatorBefore: items.length > 0,
+        children: [
+          {
+            id: "add-primer-sense",
+            label: "Add Sense",
+            icon: <Plus className="w-3.5 h-3.5" />,
+            disabled: !selectedSeq,
+            onSelect: () => handleQuickAddPrimer(1),
+          },
+          {
+            id: "add-primer-antisense",
+            label: "Add Antisense",
+            icon: <Plus className="w-3.5 h-3.5" />,
+            disabled: !selectedSeq,
+            onSelect: () => handleQuickAddPrimer(-1),
+          },
+          {
+            id: "remove-selected-primer",
+            label: removablePrimer
+              ? `Remove Selected Primer (${removablePrimer.name})`
+              : "Remove Selected Primer",
+            icon: <Trash2 className="w-3.5 h-3.5" />,
+            danger: true,
+            disabled: !removablePrimer,
+            separatorBefore: true,
+            onSelect: () => {
+              if (!removablePrimer) return;
+              removePrimerFromActive(removablePrimer.id);
+              setSelectedPrimerId((prev) =>
+                prev === removablePrimer.id ? null : prev,
+              );
+              addToast({
+                kind: "info",
+                title: `Removed primer ${removablePrimer.name}`,
+              });
+            },
+          },
+        ],
+      });
+    }
+
+    const activeManualTranslations =
+      manualTranslationsByConstruct[construct.id] ?? [];
+    if (!isProtein && (selectedSeq || activeManualTranslations.length > 0)) {
+      const translateChildren: ContextMenuItem[] = [
+        {
+          id: "translate-sel-sense",
+          label: "Sense",
+          icon: <Sparkles className="w-3.5 h-3.5" />,
+          disabled: !selectedSeq,
+          onSelect: () => handleTranslateSelection(1),
         },
+        {
+          id: "translate-sel-antisense",
+          label: "Antisense",
+          icon: <ArrowLeftRight className="w-3.5 h-3.5" />,
+          disabled: !selectedSeq,
+          onSelect: () => handleTranslateSelection(-1),
+        },
+      ];
+      if (activeManualTranslations.length > 0) {
+        translateChildren.push({
+          id: "clear-sel-translations",
+          label: "Clear Selection Translations",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => {
+            setManualTranslationsByConstruct((prev) => ({
+              ...prev,
+              [construct.id]: [],
+            }));
+          },
+        });
+      }
+      items.push({
+        id: "translate-selection-menu",
+        label: "Translate selection",
+        icon: <Sparkles className="w-3.5 h-3.5" />,
+        children: translateChildren,
       });
     }
 
@@ -885,6 +1013,8 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     copyToClipboard,
     copyActiveSelection,
     handleQuickAddPrimer,
+    handleTranslateSelection,
+    manualTranslationsByConstruct,
     removePrimerFromActive,
     selectedPrimerId,
     addToast,
@@ -1705,6 +1835,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               construct={construct}
               cutSites={cutSites}
               alignments={construct.alignments}
+              extraTranslationFeatures={manualTranslationsByConstruct[construct.id]}
               selection={selection}
               selectedFeatureId={selectedFeatureId}
               searchHighlights={
