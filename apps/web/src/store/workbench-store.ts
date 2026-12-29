@@ -649,6 +649,7 @@ interface PersistedPrefsSnapshot {
   uiScale?: UiScale;
   colorBlindSafe?: boolean;
   sequenceGroupBases?: boolean;
+  sequenceAdaptiveRowHeight?: boolean;
   defaultPolymerase?: PolymeraseId;
   primerHybridization?: Partial<PrimerHybridizationParams>;
   viewMode?: ViewMode;
@@ -935,6 +936,7 @@ function writePrefsNow(state: WorkbenchState): void {
       uiScale: state.uiScale,
       colorBlindSafe: state.colorBlindSafe,
       sequenceGroupBases: state.sequenceGroupBases,
+      sequenceAdaptiveRowHeight: state.sequenceAdaptiveRowHeight,
       defaultPolymerase: state.defaultPolymerase,
       primerHybridization: state.primerHybridization,
       viewMode: state.viewMode,
@@ -1323,6 +1325,7 @@ export interface WorkbenchState {
   uiScale: UiScale;
   colorBlindSafe: boolean;
   sequenceGroupBases: boolean;
+  sequenceAdaptiveRowHeight: boolean;
   publicationMode: boolean;
   lastSyncPulseAt: number;
   defaultPolymerase: PolymeraseId;
@@ -1438,6 +1441,7 @@ export interface WorkbenchState {
   resetUiScale: () => void;
   setColorBlindSafe: (enabled: boolean) => void;
   setSequenceGroupBases: (enabled: boolean) => void;
+  setSequenceAdaptiveRowHeight: (enabled: boolean) => void;
   togglePublicationMode: () => void;
   setDefaultPolymerase: (pol: PolymeraseId) => void;
   setPrimerHybridization: (next: PrimerHybridizationParams) => void;
@@ -1730,6 +1734,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   uiScale: initialUiScale,
   colorBlindSafe: Boolean(persistedPrefs.colorBlindSafe),
   sequenceGroupBases: persistedPrefs.sequenceGroupBases !== false,
+  sequenceAdaptiveRowHeight: persistedPrefs.sequenceAdaptiveRowHeight !== false,
   publicationMode: false,
   lastSyncPulseAt: 0,
   defaultPolymerase:
@@ -1748,6 +1753,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   sequenceTracks: {
     ...DEFAULT_SEQUENCE_TRACKS,
     groupBases: persistedPrefs.sequenceGroupBases !== false,
+    adaptiveRowHeight: persistedPrefs.sequenceAdaptiveRowHeight !== false,
   },
 
   customFeatures: Array.isArray(persistedDocs?.customFeatures)
@@ -2190,6 +2196,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((state) => ({
       sequenceGroupBases,
       sequenceTracks: { ...state.sequenceTracks, groupBases: sequenceGroupBases },
+    }));
+    writePrefsNow(get());
+  },
+
+  setSequenceAdaptiveRowHeight: (sequenceAdaptiveRowHeight) => {
+    set((state) => ({
+      sequenceAdaptiveRowHeight,
+      sequenceTracks: {
+        ...state.sequenceTracks,
+        adaptiveRowHeight: sequenceAdaptiveRowHeight,
+      },
     }));
     writePrefsNow(get());
   },
@@ -4968,9 +4985,22 @@ if (typeof window !== "undefined") {
             typeof prefs.sequenceGroupBases === "boolean"
               ? prefs.sequenceGroupBases
               : prev.sequenceGroupBases,
+          sequenceAdaptiveRowHeight:
+            typeof prefs.sequenceAdaptiveRowHeight === "boolean"
+              ? prefs.sequenceAdaptiveRowHeight
+              : prev.sequenceAdaptiveRowHeight,
           sequenceTracks:
-            typeof prefs.sequenceGroupBases === "boolean"
-              ? { ...prev.sequenceTracks, groupBases: prefs.sequenceGroupBases }
+            typeof prefs.sequenceGroupBases === "boolean" ||
+            typeof prefs.sequenceAdaptiveRowHeight === "boolean"
+              ? {
+                  ...prev.sequenceTracks,
+                  ...(typeof prefs.sequenceGroupBases === "boolean"
+                    ? { groupBases: prefs.sequenceGroupBases }
+                    : {}),
+                  ...(typeof prefs.sequenceAdaptiveRowHeight === "boolean"
+                    ? { adaptiveRowHeight: prefs.sequenceAdaptiveRowHeight }
+                    : {}),
+                }
               : prev.sequenceTracks,
           defaultPolymerase: prefs.defaultPolymerase ?? prev.defaultPolymerase,
           primerHybridization: prefs.primerHybridization

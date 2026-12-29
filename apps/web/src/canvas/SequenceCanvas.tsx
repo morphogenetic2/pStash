@@ -63,7 +63,6 @@ import {
   colToPixelX,
   complementBase,
   computeBasesPerRow,
-  computeVirtualRowMetrics,
   formatBp,
   getFeatureCircularSpan,
   getLinearFeatureSpans,
@@ -71,14 +70,21 @@ import {
   normalizeCircularRange,
   packIntervalsIntoLanes,
   pixelXToCol,
-  recomputeAnchoredScrollTop,
   reverseComplement,
   rowColToBp,
   translateCodon,
 } from "./geometry";
 import {
-  computeScrollTopForAnchor,
-  computeTopScrollAnchor,
+  type RowLayoutMetrics,
+  type RowLayoutTable,
+  buildRowLayoutTable,
+  computeRowLayoutMetrics,
+  computeScrollTopForAnchorAdaptive,
+  computeTopScrollAnchorAdaptive,
+  findRowAtY,
+  getVisibleRowRange,
+} from "./adaptive-row-layout";
+import {
   getSequenceScrollPosition,
   saveSequenceScrollPosition,
 } from "./sequence-scroll-memory";
@@ -108,6 +114,7 @@ export interface SequenceTrackVisibility {
   primers: boolean;
   alignments: boolean;
   groupBases: boolean;
+  adaptiveRowHeight: boolean;
 }
 
 export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
@@ -121,6 +128,7 @@ export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
   primers: true,
   alignments: true,
   groupBases: true,
+  adaptiveRowHeight: true,
 };
 
 export interface SequenceCanvasContextHit {
@@ -180,33 +188,6 @@ export interface SequenceCanvasHandle {
   scrollToPosition: (bp: number, behavior?: "smooth" | "instant") => void;
   scrollToSelection: () => void;
   getVisibleRange: () => { start: number; end: number };
-}
-
-interface RowLayoutMetrics {
-  gutterWidth: number;
-  charWidth: number;
-  groupSize: number;
-  groupGapPx: number;
-  enzymeY: number;
-  enzymeHeight: number;
-  rulerY: number;
-  forwardPrimerY: number;
-  forwardPrimerLaneCount: number;
-  topStrandY: number;
-  bottomStrandY: number;
-  translationY: number;
-  translationLaneCount: number;
-  translationLaneH: number;
-  featureY: number;
-  featureLaneCount: number;
-  featureLaneH: number;
-  primerY: number;
-  primerLaneCount: number;
-  primerLaneH: number;
-  alignmentY: number;
-  alignmentLaneCount: number;
-  alignmentLaneH: number;
-  rowHeight: number;
 }
 
 interface ScrollState {
@@ -633,7 +614,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const lastLayoutRef = useRef<{
       constructId: string;
       basesPerRow: number;
-      rowHeight: number;
+      table: RowLayoutTable;
       seqLength: number;
     } | null>(null);
     const lastDatasetRangeRef = useRef<string>("");
@@ -1122,115 +1103,52 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       return map;
     }, [activeAlignments, alignedReads]);
 
-    // Compute fixed per-row vertical layout metrics (crisp 13px nucleotides, >=10.5px micro-labels)
-    const rowMetrics = useMemo<RowLayoutMetrics>(() => {
-      const gutterWidth = tracks.indices
-        ? Math.max(60, String(Math.max(1, seqLength)).length * 8 + 28)
-        : 32;
-      const charWidth = 9.6;
-      const groupSize = 10;
-      const groupGapPx = tracks.groupBases ? 8 : 0;
-
-      let cursorY = 8;
-      const enzymeHeight = tracks.enzymes && indexedCutSites.length > 0 ? 23 : 0;
-      const enzymeY = cursorY;
-      cursorY += enzymeHeight;
-
-      const rulerY = cursorY;
-      if (tracks.indices) cursorY += 16;
-
-      const primerLaneH = 36;
-      const forwardPrimerY = cursorY + 2;
-      const forwardPrimerLaneCount = precomputedPrimers.forwardLaneCount;
-      if (forwardPrimerLaneCount > 0) {
-        cursorY += 2 + forwardPrimerLaneCount * primerLaneH + 2;
+    const enzymePillPositions = useMemo<number[]>(() => {
+      if (!tracks.enzymes || indexedCutSites.length === 0) return [];
+      const positions: number[] = [];
+      for (const entry of indexedCutSites) {
+        if (entry.showPill) {
+          positions.push(entry.site.recognitionStart);
+        }
       }
+      return positions;
+    }, [indexedCutSites, tracks.enzymes]);
 
-      const topStrandY = cursorY;
-      cursorY += 19;
-
-      const bottomStrandY = cursorY;
-      if (tracks.complement) cursorY += 17;
-
-      const translationY = cursorY + 2;
-      let translationLaneCount = 0;
-      let translationLaneH = 18;
-      if (tracks.translation === "cds") {
-        translationLaneCount = cdsIntervals.length > 0 ? 1 : 0;
-      } else if (tracks.translation === "frames_forward") {
-        translationLaneCount = 3;
-      } else if (tracks.translation === "frames_6") {
-        translationLaneCount = 6;
-        translationLaneH = 16;
-      }
-      if (translationLaneCount > 0) {
-        cursorY += 2 + translationLaneCount * translationLaneH;
-      }
-
-      const featureY = cursorY + 4;
-      const featureLaneCount =
-        tracks.features && packedFeatures.laneCount > 0
-          ? Math.min(3, packedFeatures.laneCount)
-          : 0;
-      const featureLaneH = 18;
-      if (featureLaneCount > 0) {
-        cursorY += 4 + featureLaneCount * featureLaneH;
-      }
-
-      const primerY = cursorY + 3;
-      const primerLaneCount = precomputedPrimers.reverseLaneCount;
-      if (primerLaneCount > 0) {
-        cursorY += 3 + primerLaneCount * primerLaneH;
-      }
-
-      // Only reserve alignment height for actually rendered activeAlignments (no wasted empty gap!)
-      const alignmentY = cursorY + 3;
-      const alignmentLaneCount =
-        tracks.alignments && activeAlignments.length > 0
-          ? Math.min(3, activeAlignments.length)
-          : 0;
-      const alignmentLaneH = 17;
-      if (alignmentLaneCount > 0) {
-        cursorY += 3 + alignmentLaneCount * alignmentLaneH;
-      }
-
-      const rowHeight = cursorY + 14;
-      return {
-        gutterWidth,
-        charWidth,
-        groupSize,
-        groupGapPx,
-        enzymeY,
-        enzymeHeight,
-        rulerY,
-        forwardPrimerY,
-        forwardPrimerLaneCount,
-        topStrandY,
-        bottomStrandY,
-        translationY,
-        translationLaneCount,
-        translationLaneH,
-        featureY,
-        featureLaneCount,
-        featureLaneH,
-        primerY,
-        primerLaneCount,
-        primerLaneH,
-        alignmentY,
-        alignmentLaneCount,
-        alignmentLaneH,
-        rowHeight,
-      };
-    }, [
-      seqLength,
-      tracks,
-      indexedCutSites.length,
-      cdsIntervals.length,
-      packedFeatures.laneCount,
-      precomputedPrimers.forwardLaneCount,
-      precomputedPrimers.reverseLaneCount,
-      activeAlignments.length,
-    ]);
+    // Compute global fallback row vertical layout metrics (crisp 13px nucleotides, >=10.5px micro-labels)
+    const rowMetrics = useMemo<RowLayoutMetrics>(
+      () =>
+        computeRowLayoutMetrics(
+          {
+            seqLength,
+            indices: tracks.indices,
+            complement: tracks.complement,
+            translationMode: tracks.translation,
+            features: tracks.features,
+            enzymes: tracks.enzymes,
+            primers: tracks.primers,
+            alignments: tracks.alignments,
+            groupBases: tracks.groupBases,
+          },
+          {
+            hasEnzymePill: enzymePillPositions.length > 0,
+            forwardPrimerLaneCount: precomputedPrimers.forwardLaneCount,
+            hasCdsCodon: cdsIntervals.length > 0,
+            featureLaneCount: packedFeatures.laneCount,
+            reversePrimerLaneCount: precomputedPrimers.reverseLaneCount,
+            alignmentLaneCount: activeAlignments.length,
+          }
+        ),
+      [
+        seqLength,
+        tracks,
+        enzymePillPositions.length,
+        cdsIntervals.length,
+        packedFeatures.laneCount,
+        precomputedPrimers.forwardLaneCount,
+        precomputedPrimers.reverseLaneCount,
+        activeAlignments.length,
+      ]
+    );
 
     const getBasesPerRow = useCallback(
       (viewportWidth: number): number => {
@@ -1249,6 +1167,19 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       [basesPerRowProp, rowMetrics]
     );
 
+    const layoutTableCacheRef = useRef<{
+      basesPerRow: number;
+      seqLength: number;
+      adaptive: boolean;
+      rowMetrics: RowLayoutMetrics;
+      enzymePillPositions: readonly number[];
+      cdsIntervals: readonly CdsInterval[];
+      packedFeatures: typeof packedFeatures;
+      precomputedPrimers: typeof precomputedPrimers;
+      activeAlignments: readonly AlignmentRecord[];
+      table: RowLayoutTable;
+    } | null>(null);
+
     const propsRef = useRef({
       construct,
       seq,
@@ -1260,6 +1191,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       packedFeatures,
       precomputedPrimers,
       indexedCutSites,
+      enzymePillPositions,
       activeAlignments,
       variantByPos,
       selectedFeatureId,
@@ -1292,6 +1224,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       packedFeatures,
       precomputedPrimers,
       indexedCutSites,
+      enzymePillPositions,
       activeAlignments,
       variantByPos,
       selectedFeatureId,
@@ -1312,6 +1245,67 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       onHoverPositionChange,
       onContextMenuCanvas,
     };
+
+    const getRowLayoutTable = useCallback(
+      (viewportWidth: number): RowLayoutTable => {
+        const p = propsRef.current;
+        const basesPerRow = getBasesPerRow(viewportWidth);
+        const adaptive = p.tracks.adaptiveRowHeight !== false;
+        const cached = layoutTableCacheRef.current;
+        if (
+          cached &&
+          cached.basesPerRow === basesPerRow &&
+          cached.seqLength === p.seqLength &&
+          cached.adaptive === adaptive &&
+          cached.rowMetrics === p.rowMetrics &&
+          cached.enzymePillPositions === p.enzymePillPositions &&
+          cached.cdsIntervals === p.cdsIntervals &&
+          cached.packedFeatures === p.packedFeatures &&
+          cached.precomputedPrimers === p.precomputedPrimers &&
+          cached.activeAlignments === p.activeAlignments
+        ) {
+          return cached.table;
+        }
+        const table = buildRowLayoutTable({
+          seqLength: p.seqLength,
+          basesPerRow,
+          adaptive,
+          config: {
+            seqLength: p.seqLength,
+            indices: p.tracks.indices,
+            complement: p.tracks.complement,
+            translationMode: p.tracks.translation,
+            features: p.tracks.features,
+            enzymes: p.tracks.enzymes,
+            primers: p.tracks.primers,
+            alignments: p.tracks.alignments,
+            groupBases: p.tracks.groupBases,
+          },
+          enzymePillPositions: p.enzymePillPositions,
+          cdsIntervals: p.cdsIntervals,
+          packedFeatureItems: p.packedFeatures.items,
+          packedFeatureGlobalLaneCount: p.packedFeatures.laneCount,
+          primerItems: p.precomputedPrimers.items,
+          forwardPrimerGlobalLaneCount: p.precomputedPrimers.forwardLaneCount,
+          reversePrimerGlobalLaneCount: p.precomputedPrimers.reverseLaneCount,
+          activeAlignments: p.activeAlignments,
+        });
+        layoutTableCacheRef.current = {
+          basesPerRow,
+          seqLength: p.seqLength,
+          adaptive,
+          rowMetrics: p.rowMetrics,
+          enzymePillPositions: p.enzymePillPositions,
+          cdsIntervals: p.cdsIntervals,
+          packedFeatures: p.packedFeatures,
+          precomputedPrimers: p.precomputedPrimers,
+          activeAlignments: p.activeAlignments,
+          table,
+        };
+        return table;
+      },
+      [getBasesPerRow]
+    );
 
     // Frame-coalesced selection sync during drag + immediate commit on release (M4)
     const emitThrottledSelection = useCallback((sel: SequenceSelection | null, immediate = false) => {
@@ -1340,9 +1334,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const pointToBp = useCallback(
       (x: number, y: number): number => {
         const { width } = getLogicalSize();
-        const m = propsRef.current.rowMetrics;
-        const basesPerRow = getBasesPerRow(width);
-        const row = Math.max(0, Math.floor((y + scrollRef.current.scrollTop) / m.rowHeight));
+        const table = getRowLayoutTable(width);
+        const m = table.baseMetrics;
+        const basesPerRow = table.basesPerRow;
+        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
         const col = pixelXToCol(
           x,
           m.gutterWidth,
@@ -1353,7 +1348,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         );
         return rowColToBp(row, col, basesPerRow, propsRef.current.seqLength);
       },
-      [getBasesPerRow, getLogicalSize]
+      [getLogicalSize, getRowLayoutTable]
     );
 
     const pointToCaretBp = useCallback(
@@ -1361,9 +1356,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const len = propsRef.current.seqLength;
         if (len <= 0) return 0;
         const { width } = getLogicalSize();
-        const m = propsRef.current.rowMetrics;
-        const basesPerRow = getBasesPerRow(width);
-        const row = Math.max(0, Math.floor((y + scrollRef.current.scrollTop) / m.rowHeight));
+        const table = getRowLayoutTable(width);
+        const m = table.baseMetrics;
+        const basesPerRow = table.basesPerRow;
+        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
         const rowStart = row * basesPerRow;
         if (rowStart >= len) return len;
         const rowLen = Math.min(basesPerRow, len - rowStart);
@@ -1385,22 +1381,23 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const offset = x >= baseX + m.charWidth * 0.5 ? col + 1 : col;
         return Math.max(0, Math.min(len, rowStart + Math.min(rowLen, offset)));
       },
-      [getBasesPerRow, getLogicalSize]
+      [getLogicalSize, getRowLayoutTable]
     );
 
     const ensureBpVisible = useCallback(
       (bp: number) => {
         const { width, height } = getLogicalSize();
-        const m = propsRef.current.rowMetrics;
-        const basesPerRow = getBasesPerRow(width);
+        const table = getRowLayoutTable(width);
+        const basesPerRow = table.basesPerRow;
         const len = propsRef.current.seqLength;
-        const targetBp = len <= 0 ? 0 : Math.max(0, Math.min(len - 1, bp));
+        if (len <= 0 || table.totalRows === 0) return;
+        const targetBp = Math.max(0, Math.min(len - 1, bp));
         const { row } = bpToRowCol(targetBp, basesPerRow);
-        const totalRows = len <= 0 ? 0 : Math.ceil(len / basesPerRow);
-        const maxScroll = Math.max(0, totalRows * m.rowHeight - height);
+        const clampedRow = Math.max(0, Math.min(table.totalRows - 1, row));
+        const maxScroll = Math.max(0, table.totalHeight - height);
         const sc = scrollRef.current;
-        const rowTop = row * m.rowHeight;
-        const rowBottom = rowTop + m.rowHeight;
+        const rowTop = table.offsets[clampedRow];
+        const rowBottom = table.offsets[clampedRow + 1];
         if (rowTop < sc.targetScrollTop) {
           sc.glideActive = false;
           sc.targetScrollTop = Math.max(0, rowTop);
@@ -1409,7 +1406,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           sc.targetScrollTop = Math.min(maxScroll, rowBottom - height);
         }
       },
-      [getBasesPerRow, getLogicalSize]
+      [getLogicalSize, getRowLayoutTable]
     );
 
     const drawFrame = useCallback(
@@ -1438,10 +1435,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         const p = propsRef.current;
         const t = p.theme;
-        const m = p.rowMetrics;
-        const basesPerRow = getBasesPerRow(width);
-        const totalRows = p.seqLength <= 0 ? 0 : Math.ceil(p.seqLength / basesPerRow);
-        const totalHeight = totalRows * m.rowHeight;
+        const table = getRowLayoutTable(width);
+        const m = table.baseMetrics;
+        const basesPerRow = table.basesPerRow;
+        const totalRows = table.totalRows;
+        const totalHeight = table.totalHeight;
         const maxScroll = Math.max(0, totalHeight - height);
 
         const sc = scrollRef.current;
@@ -1578,18 +1576,18 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
-        const metrics = computeVirtualRowMetrics(
+        const metrics = getVisibleRowRange(
+          table.offsets,
           p.seqLength,
           basesPerRow,
-          m.rowHeight,
           height,
           sc.scrollTop,
           1
         );
-        const exactVisible = computeVirtualRowMetrics(
+        const exactVisible = getVisibleRowRange(
+          table.offsets,
           p.seqLength,
           basesPerRow,
-          m.rowHeight,
           height,
           sc.scrollTop,
           0
@@ -1658,10 +1656,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           const rowStartBp = row * basesPerRow;
           const rowEndBp = Math.min(p.seqLength, rowStartBp + basesPerRow);
           const rowLen = rowEndBp - rowStartBp;
-          const rowTop = row * m.rowHeight - sc.scrollTop;
+          const rm = table.rows[row];
+          const rowTop = table.offsets[row] - sc.scrollTop;
 
           // Subtle row separator hairline
-          const sepY = snapHairline(rowTop + m.rowHeight - 2, dpr);
+          const sepY = snapHairline(rowTop + rm.rowHeight - 2, dpr);
           ctx.strokeStyle = t.border;
           ctx.lineWidth = 1;
           ctx.beginPath();
@@ -1673,12 +1672,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           if (pulseBp !== null && pulseBp >= rowStartBp && pulseBp < rowEndBp && pulseAlpha > 0.01) {
             const pulseColor = t.mode === "dark" ? "#22D3EE" : "#4F46E5";
             ctx.fillStyle = withAlpha(pulseColor, 0.14 * pulseAlpha);
-            ctx.fillRect(m.gutterWidth - 7, rowTop + 2, width - m.gutterWidth - 7, m.rowHeight - 6);
+            ctx.fillRect(m.gutterWidth - 7, rowTop + 2, width - m.gutterWidth - 7, rm.rowHeight - 6);
             const px = bpToRowX(pulseBp - rowStartBp);
             ctx.fillStyle = withAlpha(pulseColor, 0.35 * pulseAlpha);
             ctx.fillRect(
               px - 1,
-              rowTop + m.topStrandY - 2,
+              rowTop + rm.topStrandY - 2,
               m.charWidth + 2,
               p.tracks.complement ? 38 : 21
             );
@@ -1693,20 +1692,20 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             ctx.fillText(
               (rowStartBp + 1).toLocaleString("en-US"),
               m.gutterWidth - 16,
-              rowTop + m.topStrandY + 9
+              rowTop + rm.topStrandY + 9
             );
             ctx.font = `600 10.5px ${t.fontMono}`;
-            ctx.fillText("5'", m.gutterWidth - 16, rowTop + m.rulerY + 7);
+            ctx.fillText("5'", m.gutterWidth - 16, rowTop + rm.topStrandY - 8);
           } else {
             ctx.font = `600 10.5px ${t.fontMono}`;
-            ctx.fillText("5'", m.gutterWidth - 10, rowTop + m.topStrandY + 9);
+            ctx.fillText("5'", m.gutterWidth - 10, rowTop + rm.topStrandY + 9);
           }
           if (p.tracks.complement) {
             ctx.font = `600 10.5px ${t.fontMono}`;
             ctx.fillText(
               "3'",
               m.gutterWidth - (p.tracks.indices ? 16 : 10),
-              rowTop + m.bottomStrandY + 8
+              rowTop + rm.bottomStrandY + 8
             );
           }
 
@@ -1721,17 +1720,17 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             ctx.beginPath();
             for (let col = 0; col < rowLen; col += 10) {
               const x = bpToRowX(col);
-              ctx.fillText(String(rowStartBp + col + 1), x, rowTop + m.rulerY + 12);
+              ctx.fillText(String(rowStartBp + col + 1), x, rowTop + rm.rulerY + 12);
               const tx = snapHairline(x, dpr);
-              ctx.moveTo(tx, rowTop + m.rulerY + 13);
-              ctx.lineTo(tx, rowTop + m.rulerY + 16);
+              ctx.moveTo(tx, rowTop + rm.rulerY + 13);
+              ctx.lineTo(tx, rowTop + rm.rulerY + 16);
             }
             ctx.stroke();
           }
 
           // 1b. Search match highlights across bases in this row
           if (searchIntervals.length > 0) {
-            const bandTop = rowTop + m.topStrandY - 1;
+            const bandTop = rowTop + rm.topStrandY - 1;
             const bandH = p.tracks.complement ? 36 : 19;
             for (const sh of searchIntervals) {
               const os = Math.max(rowStartBp, sh.start);
@@ -1755,7 +1754,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
           // 2. Selection highlight across bases in this row (O(1) interval intersection!)
           if (selIntervals.length > 0) {
-            const bandTop = rowTop + m.topStrandY - 1;
+            const bandTop = rowTop + rm.topStrandY - 1;
             const bandH = p.tracks.complement ? 36 : 19;
             for (const [is, ie] of selIntervals) {
               const os = Math.max(rowStartBp, is);
@@ -1777,7 +1776,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               t.mode === "dark" ? "rgba(255, 255, 255, 0.06)" : "rgba(15, 23, 42, 0.05)";
             ctx.fillRect(
               hx,
-              rowTop + m.topStrandY - 1,
+              rowTop + rm.topStrandY - 1,
               m.charWidth,
               p.tracks.complement ? 36 : 19
             );
@@ -1796,7 +1795,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               ctx.fillStyle = t.selectionStroke;
               ctx.fillRect(
                 caretX,
-                rowTop + m.topStrandY - 2,
+                rowTop + rm.topStrandY - 2,
                 2,
                 p.tracks.complement ? 38 : 20
               );
@@ -1808,8 +1807,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           ctx.font = `600 13px ${t.fontMono}`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          const topBaseMidY = rowTop + m.topStrandY + 9.5;
-          const botBaseMidY = rowTop + m.bottomStrandY + 8.5;
+          const topBaseMidY = rowTop + rm.topStrandY + 9.5;
+          const botBaseMidY = rowTop + rm.bottomStrandY + 8.5;
 
           // First pass: variant background cells + top strand bases
           for (let col = 0; col < rowLen; col++) {
@@ -1820,7 +1819,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             const variant = p.tracks.alignments ? p.variantByPos.get(bp) : undefined;
             if (variant) {
               ctx.fillStyle = withAlpha(t.verificationErr, 0.25);
-              ctx.fillRect(cx - m.charWidth / 2, rowTop + m.topStrandY, m.charWidth, 18);
+              ctx.fillRect(cx - m.charWidth / 2, rowTop + rm.topStrandY, m.charWidth, 18);
             }
 
             ctx.fillStyle = t.bases[base as keyof typeof t.bases] ?? t.bases.N;
@@ -1842,7 +1841,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           }
 
           // 5. Restriction Enzyme Cleavage Glyphs (binary-searched + row-wrapping split brackets + deduplicated pills!)
-          if (m.enzymeHeight > 0) {
+          if (p.tracks.enzymes && p.indexedCutSites.length > 0) {
             let lastPillEndX = -Infinity;
             const startIdx = lowerBoundCutSites(p.indexedCutSites, rowStartBp);
             for (let idx = startIdx; idx < p.indexedCutSites.length; idx++) {
@@ -1880,7 +1879,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 );
                 ctx.fillRect(
                   recX1,
-                  rowTop + m.topStrandY,
+                  rowTop + rm.topStrandY,
                   recX2 - recX1,
                   p.tracks.complement ? 35 : 18
                 );
@@ -1913,9 +1912,9 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                   const col = bpPos - rowStartBp;
                   return col < rowLen ? bpToRowX(col) : rowRightX;
                 };
-                const yTop = rowTop + m.topStrandY - 2;
-                const yMid = rowTop + m.topStrandY + 18;
-                const yBot = p.tracks.complement ? rowTop + m.bottomStrandY + 17 : yMid + 4;
+                const yTop = rowTop + rm.topStrandY - 2;
+                const yMid = rowTop + rm.topStrandY + 18;
+                const yBot = p.tracks.complement ? rowTop + rm.bottomStrandY + 17 : yMid + 4;
 
                 ctx.save();
                 ctx.strokeStyle = strokeColor;
@@ -2001,12 +2000,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 entry.showPill &&
                 site.recognitionStart >= rowStartBp &&
                 site.recognitionStart < rowEndBp;
-              if (isPillRow) {
+              if (isPillRow && rm.enzymeHeight > 0) {
                 const label = isBlocked ? `${site.enzymeName}*` : site.enzymeName;
                 ctx.font = `${isUnique ? 600 : 500} 10.5px ${t.fontMono}`;
                 const pillW = ctx.measureText(label).width + 10;
                 const pillX = Math.max(m.gutterWidth, Math.max(lastPillEndX + 4, recX1));
-                const pillY = rowTop + m.enzymeY + 2;
+                const pillY = rowTop + rm.enzymeY + 2;
 
                 if (pillX + pillW <= width - 16) {
                   traceRoundedRect(ctx, pillX, pillY, pillW, 16, 4);
@@ -2043,7 +2042,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           }
 
           // 6. Amino Acid Translation Track (hoisted ctx.font + row-wrapped codon support!)
-          if (m.translationLaneCount > 0) {
+          if (rm.translationLaneCount > 0) {
             ctx.font = codonFont;
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
@@ -2066,8 +2065,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               const x1 = bpToRowX(c0) + 0.5;
               const x2 = bpToRowX(c2) + m.charWidth - 0.5;
               const boxW = Math.max(m.charWidth, x2 - x1);
-              const y = rowTop + m.translationY + laneIndex * m.translationLaneH;
-              const h = m.translationLaneH - 2;
+              const y = rowTop + rm.translationY + laneIndex * rm.translationLaneH;
+              const h = rm.translationLaneH - 2;
 
               const aa =
                 precomputedAa ?? translateCodon(reverse ? reverseComplement(codonStr) : codonStr);
@@ -2152,7 +2151,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 ctx.fillText(
                   fr.label,
                   m.gutterWidth - 16,
-                  rowTop + m.translationY + laneIdx * m.translationLaneH + m.translationLaneH / 2
+                  rowTop + rm.translationY + laneIdx * rm.translationLaneH + rm.translationLaneH / 2
                 );
 
                 ctx.font = codonFont;
@@ -2196,10 +2195,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           }
 
           // 7. Feature Bars & Directional Arrows (with hover highlight + WCAG contrast text + ellipsis!)
-          if (m.featureLaneCount > 0) {
+          if (rm.featureLaneCount > 0) {
+            const rowFeatLaneMap = table.rowFeatureLaneMaps[row];
             for (const item of p.packedFeatures.items) {
-              if (item.lane >= m.featureLaneCount) continue;
               if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
+              const lane = rowFeatLaneMap ? rowFeatLaneMap.get(item.lane) : item.lane;
+              if (lane === undefined || lane >= rm.featureLaneCount) continue;
 
               const feat = item.data;
               const sCol = Math.max(0, item.start - rowStartBp);
@@ -2207,8 +2208,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               const x1 = bpToRowX(sCol);
               const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
               const w = Math.max(4, x2 - x1);
-              const y = rowTop + m.featureY + item.lane * m.featureLaneH;
-              const h = m.featureLaneH - 3;
+              const y = rowTop + rm.featureY + lane * rm.featureLaneH;
+              const h = rm.featureLaneH - 3;
               const color = getFeatureColor(feat, t);
               const isSelected = p.selectedFeatureId === feat.id;
               const isHovered = hover?.feature?.id === feat.id;
@@ -2273,10 +2274,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             }
           }
 
-          // 8. Lane-Packed Base-Aligned Primers (forward above sequence, reverse below; elevated mismatches, 5'/3' overhang tails, secondary sites)
-          if (m.forwardPrimerLaneCount > 0 || m.primerLaneCount > 0) {
+          // 8. Lane-Packed Base-Aligned Primers (forward above sequence, reverse below with bottom title; elevated mismatches, 5'/3' overhang tails, secondary sites)
+          if (rm.forwardPrimerLaneCount > 0 || rm.primerLaneCount > 0) {
             const leftBound = m.gutterWidth + 2;
             const rightBound = width - 16;
+            const rowFwdLaneMap = table.rowForwardPrimerLaneMaps[row];
+            const rowRevLaneMap = table.rowReversePrimerLaneMaps[row];
 
             const drawOverhangTail = (
               bases: string,
@@ -2285,11 +2288,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               lineY: number,
               baseY: number,
               overhangColor: string,
-              dashedConnector: boolean
+              dashedConnector: boolean,
+              isReverse: boolean
             ): { minX: number; maxX: number; clippedAll: boolean } => {
               if (!bases) return { minX: anchorX, maxX: anchorX, clippedAll: false };
-              const overhangBaseY = baseY - 5;
-              const overhangLineY = overhangBaseY + 6;
+              const overhangBaseY = isReverse ? baseY + 5 : baseY - 5;
+              const overhangLineY = isReverse ? overhangBaseY - 6 : overhangBaseY + 6;
               const riseDx = 5;
               const startX = anchorX + dir * riseDx;
               const availW = dir === -1 ? startX - leftBound : rightBound - startX;
@@ -2413,18 +2417,24 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
             for (const item of p.precomputedPrimers.items) {
               if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
+              const isReverse = item.strand === -1;
+              const laneMap = isReverse ? rowRevLaneMap : rowFwdLaneMap;
+              const lane = laneMap ? laneMap.get(item.lane) : item.lane;
+              if (lane === undefined) continue;
+
               const pr = item.primer;
               const sCol = Math.max(0, item.start - rowStartBp);
               const eCol = Math.min(rowLen, item.end - rowStartBp);
               const x1 = bpToRowX(sCol);
               const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-              const laneTop =
-                item.strand === 1
-                  ? rowTop + m.forwardPrimerY + item.lane * m.primerLaneH
-                  : rowTop + m.primerY + item.lane * m.primerLaneH;
-              const labelY = laneTop + 5.5;
-              const baseY = laneTop + 23;
-              const lineY = laneTop + 31;
+              const laneTop = isReverse
+                ? rowTop + rm.primerY + lane * rm.primerLaneH
+                : rowTop + rm.forwardPrimerY + lane * rm.primerLaneH;
+              // Forward primer sits above DNA: title on top -> bases -> arrow line closest to DNA.
+              // Reverse primer sits below features: arrow line on top -> bases -> title below sequence.
+              const labelY = isReverse ? laneTop + 30.5 : laneTop + 5.5;
+              const baseY = isReverse ? laneTop + 14.5 : laneTop + 23;
+              const lineY = isReverse ? laneTop + 5.5 : laneTop + 31;
 
               const rawColor = pr.color || t.primerDefault;
               const isSecondary = Boolean(item.isSecondarySite);
@@ -2493,7 +2503,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                     lineY,
                     baseY,
                     t.primerFlap,
-                    false
+                    false,
+                    isReverse
                   );
                   hitX1 = Math.min(hitX1, res.minX);
                   if (res.clippedAll) overhangClippedHint = ` (+${item.tailLength}nt 5')`;
@@ -2505,7 +2516,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                     lineY,
                     baseY,
                     t.primerFlap,
-                    false
+                    false,
+                    isReverse
                   );
                   hitX2 = Math.max(hitX2, res.maxX);
                   if (res.clippedAll) overhangClippedHint = ` (+${item.tailLength}nt 5')`;
@@ -2531,7 +2543,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                     lineY,
                     baseY,
                     threePrimeColor,
-                    true
+                    true,
+                    isReverse
                   );
                   hitX2 = Math.max(hitX2, res.maxX);
                   if (res.clippedAll && !overhangClippedHint) {
@@ -2545,7 +2558,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                     lineY,
                     baseY,
                     threePrimeColor,
-                    true
+                    true,
+                    isReverse
                   );
                   hitX1 = Math.min(hitX1, res.minX);
                   if (res.clippedAll && !overhangClippedHint) {
@@ -2571,9 +2585,9 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 ctx.fillText(ch, cx, baseY);
               }
 
-              // Pass 2: mismatched bases elevated by 4.5 px with translucent pill & vertical tick
+              // Pass 2: mismatched bases offset away from DNA with translucent pill & vertical tick
               if (item.mismatchBps.size > 0) {
-                const mismatchY = baseY - 4.5;
+                const mismatchY = isReverse ? baseY + 4.5 : baseY - 4.5;
                 const pillFill = withAlpha(t.verificationErr, t.mode === "dark" ? 0.24 : 0.16);
                 const tickStroke = withAlpha(t.verificationErr, 0.72);
                 for (let bp = overlapStart; bp < overlapEnd; bp++) {
@@ -2596,8 +2610,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                   ctx.strokeStyle = tickStroke;
                   ctx.lineWidth = 1;
                   ctx.beginPath();
-                  ctx.moveTo(snapHairline(cx, dpr), mismatchY + 5.5);
-                  ctx.lineTo(snapHairline(cx, dpr), lineY - 0.5);
+                  if (isReverse) {
+                    ctx.moveTo(snapHairline(cx, dpr), mismatchY - 5.5);
+                    ctx.lineTo(snapHairline(cx, dpr), lineY + 0.5);
+                  } else {
+                    ctx.moveTo(snapHairline(cx, dpr), mismatchY + 5.5);
+                    ctx.lineTo(snapHairline(cx, dpr), lineY - 0.5);
+                  }
                   ctx.stroke();
 
                   ctx.font = `600 10.5px ${t.fontMono}`;
@@ -2606,7 +2625,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 }
               }
 
-              // 8e. Subtle upper-strip primer name + direction + optional 5'-only / Tm tag
+              // 8e. Subtle primer name + direction + optional 5'-only / Tm tag (top for forward, bottom for reverse)
               ctx.font = `${isHovered ? 600 : 500} 10px ${t.fontMono}`;
               ctx.fillStyle = isSecondary
                 ? withAlpha(legibleBaseColor, isHovered ? 0.96 : 0.8)
@@ -2637,15 +2656,18 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 x: hitX1,
                 y: laneTop,
                 width: Math.max(12, hitX2 - hitX1),
-                height: m.primerLaneH,
+                height: rm.primerLaneH,
                 data: item,
               });
             }
           }
 
           // 9. Alignment / Verification Read Tracks (fixed origin-wrapping segments + >=10.5px text + WCAG mismatch fill!)
-          if (m.alignmentLaneCount > 0) {
-            const recs = p.activeAlignments.slice(0, m.alignmentLaneCount);
+          if (rm.alignmentLaneCount > 0) {
+            const rowAlnIndices = table.rowAlignmentIndices[row];
+            const recs = rowAlnIndices
+              ? rowAlnIndices.map((idx) => p.activeAlignments[idx])
+              : p.activeAlignments.slice(0, rm.alignmentLaneCount);
             recs.forEach((rec, laneIdx) => {
               const segs: Array<[number, number]> = rec.wrapsOrigin
                 ? [
@@ -2654,8 +2676,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                   ]
                 : [[rec.refStart, rec.refEnd]];
 
-              const y = rowTop + m.alignmentY + laneIdx * m.alignmentLaneH;
-              const h = m.alignmentLaneH - 3;
+              const y = rowTop + rm.alignmentY + laneIdx * rm.alignmentLaneH;
+              const h = rm.alignmentLaneH - 3;
 
               for (const [segStart, segEnd] of segs) {
                 if (segEnd <= rowStartBp || segStart >= rowEndBp) continue;
@@ -2920,7 +2942,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           lastFrameTsRef.current = 0;
         }
       },
-      [emitThrottledSelection, getBasesPerRow, pointToBp]
+      [emitThrottledSelection, getRowLayoutTable, pointToBp]
     );
 
     const scheduleRender = useCallback(() => {
@@ -2932,8 +2954,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     useDevicePixelRatio(scheduleRender);
     useCanvasFontReady(scheduleRender);
 
-    const getBasesPerRowRef = useRef(getBasesPerRow);
-    getBasesPerRowRef.current = getBasesPerRow;
+    const getRowLayoutTableRef = useRef(getRowLayoutTable);
+    getRowLayoutTableRef.current = getRowLayoutTable;
     const scheduleRenderRef = useRef(scheduleRender);
     scheduleRenderRef.current = scheduleRender;
 
@@ -2941,12 +2963,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     useEffect(() => {
       const activeConstructId = construct.id;
       const { width, height } = measureContainerSize();
-      const bpr = getBasesPerRowRef.current(width);
-      const rowH = propsRef.current.rowMetrics.rowHeight;
+      const table = getRowLayoutTableRef.current(width);
       const len = propsRef.current.seqLength;
       const saved = getSequenceScrollPosition(activeConstructId);
       const restoredTop = saved
-        ? computeScrollTopForAnchor(saved, bpr, rowH, len, height)
+        ? computeScrollTopForAnchorAdaptive(saved, table.offsets, table.basesPerRow, len, height)
         : 0;
 
       scrollRef.current = {
@@ -2960,8 +2981,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       };
       lastLayoutRef.current = {
         constructId: activeConstructId,
-        basesPerRow: bpr,
-        rowHeight: rowH,
+        basesPerRow: table.basesPerRow,
+        table,
         seqLength: len,
       };
       pulseTargetRef.current = null;
@@ -2972,10 +2993,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       return () => {
         const prevLayout = lastLayoutRef.current;
         if (prevLayout && prevLayout.constructId === activeConstructId) {
-          const anchor = computeTopScrollAnchor(
+          const anchor = computeTopScrollAnchorAdaptive(
             Math.max(0, scrollRef.current.targetScrollTop),
+            prevLayout.table.offsets,
             prevLayout.basesPerRow,
-            prevLayout.rowHeight,
             prevLayout.seqLength,
           );
           saveSequenceScrollPosition(activeConstructId, anchor);
@@ -2983,25 +3004,29 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       };
     }, [construct.id, measureContainerSize]);
 
-    // Preserve top visible base coordinate across pane width & track height changes (H3)
+    // Preserve top visible base coordinate across pane width, track & adaptive layout changes (H3)
     const syncAnchoredScroll = useCallback(
-      (nextWidth: number, nextHeight: number, nextRowHeight: number) => {
+      (nextWidth: number, nextHeight: number) => {
         if (nextWidth <= 0 || nextHeight <= 0) return;
-        const nextBpr = getBasesPerRow(nextWidth);
+        const nextTable = getRowLayoutTable(nextWidth);
         const constructId = propsRef.current.construct.id;
         const prev = lastLayoutRef.current;
         if (
           prev &&
           prev.constructId === constructId &&
-          (prev.basesPerRow !== nextBpr || prev.rowHeight !== nextRowHeight)
+          (prev.basesPerRow !== nextTable.basesPerRow || prev.table !== nextTable)
         ) {
           const sc = scrollRef.current;
-          const anchored = recomputeAnchoredScrollTop(
+          const anchor = computeTopScrollAnchorAdaptive(
             sc.scrollTop,
+            prev.table.offsets,
             prev.basesPerRow,
-            prev.rowHeight,
-            nextBpr,
-            nextRowHeight,
+            prev.seqLength
+          );
+          const anchored = computeScrollTopForAnchorAdaptive(
+            anchor,
+            nextTable.offsets,
+            nextTable.basesPerRow,
             propsRef.current.seqLength,
             nextHeight
           );
@@ -3011,21 +3036,17 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         }
         lastLayoutRef.current = {
           constructId,
-          basesPerRow: nextBpr,
-          rowHeight: nextRowHeight,
+          basesPerRow: nextTable.basesPerRow,
+          table: nextTable,
           seqLength: propsRef.current.seqLength,
         };
       },
-      [getBasesPerRow]
+      [getRowLayoutTable]
     );
 
     useEffect(() => {
       const { width, height } = getLogicalSize();
-      syncAnchoredScroll(
-        width,
-        height,
-        rowMetrics.rowHeight
-      );
+      syncAnchoredScroll(width, height);
       scheduleRender();
     }, [
       construct,
@@ -3087,7 +3108,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         if (rect.width > 0 && rect.height > 0) {
           sizeRef.current = { width: rect.width, height: rect.height };
           const { width, height } = getLogicalSize();
-          syncAnchoredScroll(width, height, propsRef.current.rowMetrics.rowHeight);
+          syncAnchoredScroll(width, height);
           scheduleRender();
         }
       };
@@ -3111,21 +3132,19 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const scrollToPosition = useCallback(
       (bp: number, behavior: "smooth" | "instant" = "smooth") => {
         const { width, height } = measureContainerSize();
-        const basesPerRow = getBasesPerRow(width);
-        const m = propsRef.current.rowMetrics;
-        const totalRows =
-          propsRef.current.seqLength <= 0
-            ? 0
-            : Math.ceil(propsRef.current.seqLength / basesPerRow);
-        const maxScroll = Math.max(0, totalRows * m.rowHeight - height);
+        const table = getRowLayoutTable(width);
+        const basesPerRow = table.basesPerRow;
+        const maxScroll = Math.max(0, table.totalHeight - height);
         const clamped = clampBp(bp, Math.max(1, propsRef.current.seqLength));
         const { row } = bpToRowCol(clamped, basesPerRow);
-        const targetTop = Math.max(0, Math.min(maxScroll, row * m.rowHeight - height * 0.25));
+        const clampedRow = Math.max(0, Math.min(Math.max(0, table.totalRows - 1), row));
+        const rowTop = table.totalRows > 0 ? table.offsets[clampedRow] : 0;
+        const targetTop = Math.max(0, Math.min(maxScroll, rowTop - height * 0.25));
 
         lastLayoutRef.current = {
           constructId: propsRef.current.construct.id,
           basesPerRow,
-          rowHeight: m.rowHeight,
+          table,
           seqLength: propsRef.current.seqLength,
         };
 
@@ -3158,7 +3177,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         }
         scheduleRender();
       },
-      [getBasesPerRow, measureContainerSize, scheduleRender]
+      [getRowLayoutTable, measureContainerSize, scheduleRender]
     );
 
     useImperativeHandle(
@@ -3171,11 +3190,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         },
         getVisibleRange: () => {
           const { width, height } = getLogicalSize();
-          const basesPerRow = getBasesPerRow(width);
-          const v = computeVirtualRowMetrics(
+          const table = getRowLayoutTable(width);
+          const v = getVisibleRowRange(
+            table.offsets,
             propsRef.current.seqLength,
-            basesPerRow,
-            propsRef.current.rowMetrics.rowHeight,
+            table.basesPerRow,
             height,
             scrollRef.current.scrollTop,
             0
@@ -3183,7 +3202,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return { start: v.visibleBpStart, end: v.visibleBpEnd };
         },
       }),
-      [getBasesPerRow, getLogicalSize, scrollToPosition]
+      [getLogicalSize, getRowLayoutTable, scrollToPosition]
     );
 
     // Zero-lag macOS trackpad wheel scrolling + damped discrete mouse-wheel scrolling
@@ -3196,9 +3215,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         sc.glideActive = false;
 
         const { width, height } = getLogicalSize();
-        const basesPerRow = getBasesPerRow(width);
-        const totalRows = Math.ceil(propsRef.current.seqLength / basesPerRow);
-        const maxScroll = Math.max(0, totalRows * propsRef.current.rowMetrics.rowHeight - height);
+        const table = getRowLayoutTable(width);
+        const maxScroll = Math.max(0, table.totalHeight - height);
 
         const w = wheelClassifierRef.current.classify(e);
         const zoom = zoomScaleRef.current;
@@ -3214,7 +3232,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       };
       canvas.addEventListener("wheel", onWheel, { passive: false });
       return () => canvas.removeEventListener("wheel", onWheel);
-    }, [getBasesPerRow, getLogicalSize, scheduleRender]);
+    }, [getLogicalSize, getRowLayoutTable, scheduleRender]);
 
     const handlePointerDown = useCallback(
       (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -3746,17 +3764,12 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
           const logicalW = sizeRef.current.width / nextZoom;
           const logicalH = sizeRef.current.height / nextZoom;
-          const rowH = propsRef.current.rowMetrics.rowHeight;
           if (Math.abs(nextZoom - prevZoom) > 1e-4) {
-            syncAnchoredScroll(logicalW, logicalH, rowH);
+            syncAnchoredScroll(logicalW, logicalH);
           }
 
-          const basesPerRow = getBasesPerRow(logicalW);
-          const totalRows =
-            propsRef.current.seqLength <= 0
-              ? 0
-              : Math.ceil(propsRef.current.seqLength / basesPerRow);
-          const maxScroll = Math.max(0, totalRows * rowH - logicalH);
+          const table = getRowLayoutTable(logicalW);
+          const maxScroll = Math.max(0, table.totalHeight - logicalH);
           const sc = scrollRef.current;
           sc.glideActive = false;
           const nextScroll = Math.max(
@@ -3798,7 +3811,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           touchControllerRef.current = null;
         }
       };
-    }, [getBasesPerRow, pointToBp, scheduleRender, syncAnchoredScroll]);
+    }, [getRowLayoutTable, pointToBp, scheduleRender, syncAnchoredScroll]);
 
     useEffect(() => {
       const onBlur = () => {
@@ -3905,11 +3918,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLCanvasElement>) => {
         const { width, height } = getLogicalSize();
-        const m = propsRef.current.rowMetrics;
-        const basesPerRow = getBasesPerRow(width);
+        const table = getRowLayoutTable(width);
+        const m = table.baseMetrics;
+        const basesPerRow = table.basesPerRow;
         const len = propsRef.current.seqLength;
-        const totalRows = Math.ceil(len / basesPerRow);
-        const maxScroll = Math.max(0, totalRows * m.rowHeight - height);
+        const maxScroll = Math.max(0, table.totalHeight - height);
         const sc = scrollRef.current;
         const isDirect = Boolean(propsRef.current.directEditMode);
         const isRna = propsRef.current.construct.moleculeType === "RNA";
@@ -4063,11 +4076,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         }
 
         let delta = 0;
+        const curTopRow = findRowAtY(table.offsets, sc.targetScrollTop);
+        const curRowStep = table.rows[curTopRow]?.rowHeight ?? m.rowHeight;
 
-        if (e.key === "ArrowDown") delta = m.rowHeight;
-        else if (e.key === "ArrowUp") delta = -m.rowHeight;
-        else if (e.key === "PageDown") delta = Math.max(m.rowHeight, height * 0.85);
-        else if (e.key === "PageUp") delta = -Math.max(m.rowHeight, height * 0.85);
+        if (e.key === "ArrowDown") delta = curRowStep;
+        else if (e.key === "ArrowUp") delta = -(table.rows[Math.max(0, curTopRow - 1)]?.rowHeight ?? curRowStep);
+        else if (e.key === "PageDown") delta = Math.max(curRowStep, height * 0.85);
+        else if (e.key === "PageUp") delta = -Math.max(curRowStep, height * 0.85);
         else if (e.key === "Home") {
           e.preventDefault();
           sc.glideActive = false;
@@ -4089,7 +4104,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         sc.targetScrollTop = Math.max(0, Math.min(maxScroll, sc.targetScrollTop + delta));
         scheduleRender();
       },
-      [emitThrottledSelection, ensureBpVisible, getBasesPerRow, getLogicalSize, scheduleRender]
+      [emitThrottledSelection, ensureBpVisible, getLogicalSize, getRowLayoutTable, scheduleRender]
     );
 
     return (

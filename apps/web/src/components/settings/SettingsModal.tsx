@@ -17,6 +17,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Rows3,
   Settings,
   Square,
   Sun,
@@ -258,6 +259,8 @@ export const SettingsModal: React.FC = () => {
   const setColorBlindSafe = useWorkbenchStore((s) => s.setColorBlindSafe);
   const sequenceGroupBases = useWorkbenchStore((s) => s.sequenceGroupBases);
   const setSequenceGroupBases = useWorkbenchStore((s) => s.setSequenceGroupBases);
+  const sequenceAdaptiveRowHeight = useWorkbenchStore((s) => s.sequenceAdaptiveRowHeight);
+  const setSequenceAdaptiveRowHeight = useWorkbenchStore((s) => s.setSequenceAdaptiveRowHeight);
   const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
   const setDefaultPolymerase = useWorkbenchStore((s) => s.setDefaultPolymerase);
   const constructs = useWorkbenchStore((s) => s.constructs);
@@ -885,48 +888,94 @@ export const SettingsModal: React.FC = () => {
                   {/* Sequence Display Section */}
                   <div>
                     <h3 className={`${sectionHeading} mb-3`}>Sequence Display</h3>
-                    <div
-                      className={`p-3.5 rounded-xl border flex items-center justify-between gap-4 ${
-                        isDark
-                          ? "bg-[#1A1E2B]/50 border-white/[0.08]"
-                          : "bg-slate-50 border-slate-200"
-                      }`}
-                    >
-                      <div className="flex items-start gap-2.5">
-                        <Layers
-                          className={`w-4 h-4 mt-0.5 shrink-0 ${
-                            isDark ? "text-indigo-400" : "text-indigo-600"
-                          }`}
-                        />
-                        <div>
-                          <div className="text-xs font-semibold">
-                            Group bases in blocks of 10
-                          </div>
-                          <p className={`text-[11px] mt-0.5 ${mutedText}`}>
-                            Insert visual gaps every 10 nucleotides in the Sequence viewer. Turn off for a continuous, uninterrupted sequence strip.
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={sequenceGroupBases}
-                        aria-label="Toggle grouping sequence in blocks of 10 bases"
-                        onClick={() => setSequenceGroupBases(!sequenceGroupBases)}
-                        className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
-                          sequenceGroupBases
-                            ? "bg-indigo-600"
-                            : isDark
-                              ? "bg-white/15"
-                              : "bg-slate-300"
+                    <div className="space-y-2.5">
+                      <div
+                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-4 ${
+                          isDark
+                            ? "bg-[#1A1E2B]/50 border-white/[0.08]"
+                            : "bg-slate-50 border-slate-200"
                         }`}
                       >
-                        <span
-                          className={`block w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
-                            sequenceGroupBases ? "translate-x-5" : "translate-x-1"
+                        <div className="flex items-start gap-2.5">
+                          <Layers
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isDark ? "text-indigo-400" : "text-indigo-600"
+                            }`}
+                          />
+                          <div>
+                            <div className="text-xs font-semibold">
+                              Group bases in blocks of 10
+                            </div>
+                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Insert visual gaps every 10 nucleotides in the Sequence viewer. Turn off for a continuous, uninterrupted sequence strip.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={sequenceGroupBases}
+                          aria-label="Toggle grouping sequence in blocks of 10 bases"
+                          onClick={() => setSequenceGroupBases(!sequenceGroupBases)}
+                          className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
+                            sequenceGroupBases
+                              ? "bg-indigo-600"
+                              : isDark
+                                ? "bg-white/15"
+                                : "bg-slate-300"
                           }`}
-                        />
-                      </button>
+                        >
+                          <span
+                            className={`block w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                              sequenceGroupBases ? "translate-x-5" : "translate-x-1"
+                            }`}
+                          />
+                        </button>
+                      </div>
+
+                      <div
+                        className={`p-3.5 rounded-xl border flex items-center justify-between gap-4 ${
+                          isDark
+                            ? "bg-[#1A1E2B]/50 border-white/[0.08]"
+                            : "bg-slate-50 border-slate-200"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <Rows3
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isDark ? "text-indigo-400" : "text-indigo-600"
+                            }`}
+                          />
+                          <div>
+                            <div className="text-xs font-semibold">
+                              Adaptive row height
+                            </div>
+                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Dynamically size each sequence row to fit only the enzymes, primers, translations, features, and reads present on that row. Turn off for uniform row spacing.
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={sequenceAdaptiveRowHeight}
+                          aria-label="Toggle adaptive row height in the Sequence viewer"
+                          onClick={() => setSequenceAdaptiveRowHeight(!sequenceAdaptiveRowHeight)}
+                          className={`relative w-10 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
+                            sequenceAdaptiveRowHeight
+                              ? "bg-indigo-600"
+                              : isDark
+                                ? "bg-white/15"
+                                : "bg-slate-300"
+                          }`}
+                        >
+                          <span
+                            className={`block w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                              sequenceAdaptiveRowHeight ? "translate-x-5" : "translate-x-1"
+                            }`}
+                          />
+                        </button>
+                      </div>
                     </div>
                   </div>
 
