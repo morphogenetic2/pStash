@@ -1725,6 +1725,26 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
             <div className="flex items-center gap-1 min-w-0 flex-1 overflow-x-auto no-scrollbar">
               <button
                 type="button"
+                aria-pressed={sequenceTracks.indices}
+                onClick={() =>
+                  updateSequenceTracks({ indices: !sequenceTracks.indices })
+                }
+                title="Toggle sequence coordinate indices"
+                className={`px-1.5 py-0.5 rounded font-medium shrink-0 transition-colors cursor-pointer ${
+                  sequenceTracks.indices
+                    ? isDark
+                      ? "bg-white/[0.09] text-slate-100"
+                      : "bg-white text-slate-900 shadow-2xs border border-slate-300"
+                    : isDark
+                      ? "text-slate-400 hover:text-slate-200"
+                      : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Indices
+              </button>
+
+              <button
+                type="button"
                 aria-pressed={sequenceTracks.translation !== "none"}
                 onClick={cycleTranslationMode}
                 title="Cycle Amino Acid Translation Track"

@@ -98,6 +98,7 @@ export type TranslationTrackMode = "none" | "cds" | "frames_forward" | "frames_6
 export type AminoAcidFormat = "1-letter" | "3-letter";
 
 export interface SequenceTrackVisibility {
+  indices: boolean;
   complement: boolean;
   translation: TranslationTrackMode;
   aminoAcidFormat: AminoAcidFormat;
@@ -110,6 +111,7 @@ export interface SequenceTrackVisibility {
 }
 
 export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
+  indices: true,
   complement: true,
   translation: "cds",
   aminoAcidFormat: "1-letter",
@@ -188,6 +190,8 @@ interface RowLayoutMetrics {
   enzymeY: number;
   enzymeHeight: number;
   rulerY: number;
+  forwardPrimerY: number;
+  forwardPrimerLaneCount: number;
   topStrandY: number;
   bottomStrandY: number;
   translationY: number;
@@ -726,9 +730,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
     // Precompute lane-packed primers, aligned base strings, IUPAC-aware mismatches, overhangs,
     // and optional secondary binding sites (splits origin-wrapping primers cleanly!)
-    const precomputedPrimers = useMemo<{ items: PrecomputedPrimer[]; laneCount: number }>(() => {
+    const precomputedPrimers = useMemo<{
+      items: PrecomputedPrimer[];
+      forwardLaneCount: number;
+      reverseLaneCount: number;
+    }>(() => {
       if (!tracks.primers || construct.primers.length === 0 || seqLength <= 0) {
-        return { items: [], laneCount: 0 };
+        return { items: [], forwardLaneCount: 0, reverseLaneCount: 0 };
       }
 
       const upperSeq = seq.toUpperCase();
@@ -1010,21 +1018,42 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         }
       }
 
-      const packed = packIntervalsIntoLanes(primerSpans, Math.max(1, seqLength), {
+      const forwardSpans = primerSpans.filter((s) => s.data.strand === 1);
+      const reverseSpans = primerSpans.filter((s) => s.data.strand === -1);
+
+      const packedForward = packIntervalsIntoLanes(forwardSpans, Math.max(1, seqLength), {
         circular: false,
         minGapBp: 2,
-        maxLanes: 5,
+        maxLanes: 4,
+      });
+      const packedReverse = packIntervalsIntoLanes(reverseSpans, Math.max(1, seqLength), {
+        circular: false,
+        minGapBp: 2,
+        maxLanes: 4,
       });
 
-      const items: PrecomputedPrimer[] = packed.items.map((item) => ({
-        id: item.id,
-        ...item.data,
-        start: item.start,
-        end: item.end,
-        lane: item.lane,
-      }));
+      const items: PrecomputedPrimer[] = [
+        ...packedForward.items.map((item) => ({
+          id: item.id,
+          ...item.data,
+          start: item.start,
+          end: item.end,
+          lane: item.lane,
+        })),
+        ...packedReverse.items.map((item) => ({
+          id: item.id,
+          ...item.data,
+          start: item.start,
+          end: item.end,
+          lane: item.lane,
+        })),
+      ];
 
-      return { items, laneCount: packed.laneCount };
+      return {
+        items,
+        forwardLaneCount: packedForward.laneCount,
+        reverseLaneCount: packedReverse.laneCount,
+      };
     }, [construct, seq, seqLength, tracks.primers, primerHybridization]);
 
     // Precompute sorted visible cut sites indexed for binary search per row (splits origin-wrapping recognition motifs!)
@@ -1095,7 +1124,9 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
     // Compute fixed per-row vertical layout metrics (crisp 13px nucleotides, >=10.5px micro-labels)
     const rowMetrics = useMemo<RowLayoutMetrics>(() => {
-      const gutterWidth = Math.max(60, String(Math.max(1, seqLength)).length * 8 + 28);
+      const gutterWidth = tracks.indices
+        ? Math.max(60, String(Math.max(1, seqLength)).length * 8 + 28)
+        : 32;
       const charWidth = 9.6;
       const groupSize = 10;
       const groupGapPx = tracks.groupBases ? 8 : 0;
@@ -1106,7 +1137,14 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       cursorY += enzymeHeight;
 
       const rulerY = cursorY;
-      cursorY += 16;
+      if (tracks.indices) cursorY += 16;
+
+      const primerLaneH = 36;
+      const forwardPrimerY = cursorY + 2;
+      const forwardPrimerLaneCount = precomputedPrimers.forwardLaneCount;
+      if (forwardPrimerLaneCount > 0) {
+        cursorY += 2 + forwardPrimerLaneCount * primerLaneH + 2;
+      }
 
       const topStrandY = cursorY;
       cursorY += 19;
@@ -1140,8 +1178,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       }
 
       const primerY = cursorY + 3;
-      const primerLaneCount = precomputedPrimers.laneCount;
-      const primerLaneH = 36;
+      const primerLaneCount = precomputedPrimers.reverseLaneCount;
       if (primerLaneCount > 0) {
         cursorY += 3 + primerLaneCount * primerLaneH;
       }
@@ -1166,6 +1203,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         enzymeY,
         enzymeHeight,
         rulerY,
+        forwardPrimerY,
+        forwardPrimerLaneCount,
         topStrandY,
         bottomStrandY,
         translationY,
@@ -1188,7 +1227,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       indexedCutSites.length,
       cdsIntervals.length,
       packedFeatures.laneCount,
-      precomputedPrimers.laneCount,
+      precomputedPrimers.forwardLaneCount,
+      precomputedPrimers.reverseLaneCount,
       activeAlignments.length,
     ]);
 
@@ -1644,41 +1684,50 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             );
           }
 
-          // Left gutter 1-indexed coordinate (tabular-nums)
-          ctx.font = `500 11px ${t.fontMono}`;
-          ctx.fillStyle = t.textMuted;
+          // Left gutter 1-indexed coordinate (tabular-nums) + 5'/3' strand markers
           ctx.textAlign = "right";
           ctx.textBaseline = "middle";
-          ctx.fillText(
-            (rowStartBp + 1).toLocaleString("en-US"),
-            m.gutterWidth - 16,
-            rowTop + m.topStrandY + 9
-          );
-
-          // 5' / 3' strand markers in gutter (>=10.5px readable!)
-          ctx.font = `600 10.5px ${t.fontMono}`;
           ctx.fillStyle = t.textMuted;
-          ctx.fillText("5'", m.gutterWidth - 16, rowTop + m.rulerY + 7);
+          if (p.tracks.indices) {
+            ctx.font = `500 11px ${t.fontMono}`;
+            ctx.fillText(
+              (rowStartBp + 1).toLocaleString("en-US"),
+              m.gutterWidth - 16,
+              rowTop + m.topStrandY + 9
+            );
+            ctx.font = `600 10.5px ${t.fontMono}`;
+            ctx.fillText("5'", m.gutterWidth - 16, rowTop + m.rulerY + 7);
+          } else {
+            ctx.font = `600 10.5px ${t.fontMono}`;
+            ctx.fillText("5'", m.gutterWidth - 10, rowTop + m.topStrandY + 9);
+          }
           if (p.tracks.complement) {
-            ctx.fillText("3'", m.gutterWidth - 16, rowTop + m.bottomStrandY + 8);
+            ctx.font = `600 10.5px ${t.fontMono}`;
+            ctx.fillText(
+              "3'",
+              m.gutterWidth - (p.tracks.indices ? 16 : 10),
+              rowTop + m.bottomStrandY + 8
+            );
           }
 
           // 1. Coordinate ruler ticks every 10 bp
-          ctx.font = `400 10.5px ${t.fontMono}`;
-          ctx.textAlign = "left";
-          ctx.textBaseline = "bottom";
-          ctx.fillStyle = t.textMuted;
-          ctx.strokeStyle = t.ringTick;
-          ctx.lineWidth = 1;
-          ctx.beginPath();
-          for (let col = 0; col < rowLen; col += 10) {
-            const x = bpToRowX(col);
-            ctx.fillText(String(rowStartBp + col + 1), x, rowTop + m.rulerY + 12);
-            const tx = snapHairline(x, dpr);
-            ctx.moveTo(tx, rowTop + m.rulerY + 13);
-            ctx.lineTo(tx, rowTop + m.topStrandY);
+          if (p.tracks.indices) {
+            ctx.font = `400 10.5px ${t.fontMono}`;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "bottom";
+            ctx.fillStyle = t.textMuted;
+            ctx.strokeStyle = t.ringTick;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            for (let col = 0; col < rowLen; col += 10) {
+              const x = bpToRowX(col);
+              ctx.fillText(String(rowStartBp + col + 1), x, rowTop + m.rulerY + 12);
+              const tx = snapHairline(x, dpr);
+              ctx.moveTo(tx, rowTop + m.rulerY + 13);
+              ctx.lineTo(tx, rowTop + m.rulerY + 16);
+            }
+            ctx.stroke();
           }
-          ctx.stroke();
 
           // 1b. Search match highlights across bases in this row
           if (searchIntervals.length > 0) {
@@ -2224,8 +2273,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             }
           }
 
-          // 8. Lane-Packed Base-Aligned Primers (elevated mismatches, 5'/3' overhang tails, secondary sites)
-          if (m.primerLaneCount > 0) {
+          // 8. Lane-Packed Base-Aligned Primers (forward above sequence, reverse below; elevated mismatches, 5'/3' overhang tails, secondary sites)
+          if (m.forwardPrimerLaneCount > 0 || m.primerLaneCount > 0) {
             const leftBound = m.gutterWidth + 2;
             const rightBound = width - 16;
 
@@ -2369,7 +2418,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               const eCol = Math.min(rowLen, item.end - rowStartBp);
               const x1 = bpToRowX(sCol);
               const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-              const laneTop = rowTop + m.primerY + item.lane * m.primerLaneH;
+              const laneTop =
+                item.strand === 1
+                  ? rowTop + m.forwardPrimerY + item.lane * m.primerLaneH
+                  : rowTop + m.primerY + item.lane * m.primerLaneH;
               const labelY = laneTop + 5.5;
               const baseY = laneTop + 23;
               const lineY = laneTop + 31;
