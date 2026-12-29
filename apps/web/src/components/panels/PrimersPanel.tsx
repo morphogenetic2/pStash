@@ -502,7 +502,7 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
   const [exportFormat, setExportFormat] =
     useState<PrimerOrderFormat>("idt_bulk_csv");
   const [showAddForm, setShowAddForm] = useState(false);
-  const [showFreezer, setShowFreezer] = useState(true);
+  const [showFreezer, setShowFreezer] = useState(false);
   const [showAllFreezerHits, setShowAllFreezerHits] = useState(false);
   const [showAllFreezerAmplicons, setShowAllFreezerAmplicons] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -2194,243 +2194,6 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
           </div>
         )}
 
-        {/* Check My Freezer — Workspace Oligo Binding Scan & Predicted PCR Amplicons */}
-        {oligos.length > 0 && (
-          <div className={`border-b ${p.border} ${p.surface}`}>
-            <button
-              type="button"
-              onClick={() => setShowFreezer((v) => !v)}
-              className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${p.surfaceHover}`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                <Snowflake
-                  className={`h-3.5 w-3.5 shrink-0 ${
-                    p.isDark ? "text-cyan-300" : "text-cyan-700"
-                  }`}
-                />
-                <span className="text-[11px] font-semibold tracking-tight">
-                  Check My Freezer
-                </span>
-                <span
-                  className={`rounded-full px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                    freezerScan.hits.length > 0
-                      ? p.isDark
-                        ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/35"
-                        : "bg-cyan-50 text-cyan-800 border border-cyan-300"
-                      : p.badgeNeutral
-                  }`}
-                >
-                  {freezerScan.hits.length} hit
-                  {freezerScan.hits.length === 1 ? "" : "s"}
-                </span>
-              </div>
-              {showFreezer ? (
-                <ChevronUp className={`h-3.5 w-3.5 shrink-0 ${p.textMuted}`} />
-              ) : (
-                <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${p.textMuted}`} />
-              )}
-            </button>
-
-            {showFreezer && (
-              <div className="px-3 pb-2.5 space-y-2">
-                {freezerScan.hits.length === 0 ? (
-                  <p className={`text-[11px] ${p.textMuted}`}>
-                    None of your {oligos.length} freezer oligos bind{" "}
-                    {construct.name} under current hybridization settings (3&prime;
-                    &ge; {hybParams.min3PrimeMatch} bp, Tm &ge; {hybParams.minTmC}°C).
-                  </p>
-                ) : (
-                  <>
-                    {/* Predicted PCR Amplicons from existing freezer pairs */}
-                    {freezerScan.amplicons.length > 0 && (
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={`text-[11px] font-semibold uppercase tracking-wider ${p.textMuted}`}
-                          >
-                            Predicted PCR Products ({freezerScan.amplicons.length})
-                          </span>
-                          {freezerScan.amplicons.length > 4 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setShowAllFreezerAmplicons((v) => !v)
-                              }
-                              className={`text-[11px] cursor-pointer hover:underline ${
-                                p.isDark ? "text-indigo-300" : "text-indigo-700"
-                              }`}
-                            >
-                              {showAllFreezerAmplicons
-                                ? "Show fewer"
-                                : `Show all (${freezerScan.amplicons.length})`}
-                            </button>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap gap-1">
-                          {visibleFreezerAmplicons.map((amp, idx) => (
-                            <button
-                              key={`${amp.fwd.oligoId}-${amp.rev.oligoId}-${idx}`}
-                              type="button"
-                              onClick={() =>
-                                onSelectRange(amp.fwd.start, amp.rev.end)
-                              }
-                              className={`cg-press inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums cursor-pointer ${
-                                p.isDark
-                                  ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
-                                  : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
-                              }`}
-                              title="Click to highlight predicted PCR amplicon on map"
-                            >
-                              <span>
-                                {amp.fwd.oligoName} + {amp.rev.oligoName}
-                              </span>
-                              <span>→</span>
-                              <strong>
-                                {amp.ampliconLength.toLocaleString()} bp
-                              </strong>
-                              <span className="opacity-85">
-                                · Ta {amp.taC.toFixed(1)}°C
-                              </span>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Matching Freezer Oligo Rows */}
-                    <div className="space-y-1">
-                      {visibleFreezerHits.map((hit, idx) => {
-                        const alreadyAttached = attachedSeqSet.has(
-                          hit.sequence.toUpperCase()
-                        );
-                        return (
-                          <div
-                            key={`${hit.oligoId}-${hit.start}-${idx}`}
-                            role="button"
-                            tabIndex={0}
-                            onClick={() => onSelectRange(hit.start, hit.end)}
-                            onKeyDown={(e) => {
-                              if (e.target !== e.currentTarget) return;
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault();
-                                onSelectRange(hit.start, hit.end);
-                              }
-                            }}
-                            className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 cursor-pointer transition-colors ${p.border} ${p.surfaceElevated} ${p.surfaceHover}`}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                {hit.strand === 1 ? (
-                                  <ArrowRight
-                                    className={`h-3 w-3 shrink-0 ${
-                                      p.isDark
-                                        ? "text-emerald-300"
-                                        : "text-emerald-700"
-                                    }`}
-                                  />
-                                ) : (
-                                  <ArrowLeft
-                                    className={`h-3 w-3 shrink-0 ${
-                                      p.isDark
-                                        ? "text-amber-300"
-                                        : "text-amber-700"
-                                    }`}
-                                  />
-                                )}
-                                <span className="truncate text-[11px] font-semibold">
-                                  {hit.oligoName}
-                                </span>
-                                <span
-                                  className={`shrink-0 rounded px-1 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
-                                    hit.mismatches === 0
-                                      ? p.isDark
-                                        ? "bg-emerald-500/20 text-emerald-200"
-                                        : "bg-emerald-50 text-emerald-800"
-                                      : p.isDark
-                                        ? "bg-amber-500/20 text-amber-200"
-                                        : "bg-amber-50 text-amber-900"
-                                  }`}
-                                >
-                                  {hit.mismatches} mm
-                                </span>
-                                {hit.bindingKind === "5prime_only" && (
-                                  <span
-                                    className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] leading-none font-medium ${
-                                      p.isDark
-                                        ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
-                                        : "border-amber-300 bg-amber-50 text-amber-900"
-                                    }`}
-                                  >
-                                    5&prime;-only
-                                  </span>
-                                )}
-                              </div>
-                              <div
-                                className={`mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums ${p.textMuted}`}
-                              >
-                                <span>
-                                  {hit.start + 1}..{hit.end}
-                                </span>
-                                <span
-                                  className={
-                                    p.isDark ? "text-teal-300" : "text-teal-800"
-                                  }
-                                >
-                                  Tm {hit.annealingTm.toFixed(1)}°C
-                                </span>
-                                {hit.tailLength > 0 && (
-                                  <span
-                                    className={
-                                      p.isDark
-                                        ? "text-indigo-300"
-                                        : "text-indigo-700"
-                                    }
-                                  >
-                                    +{hit.tailLength} nt tail
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              disabled={alreadyAttached}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleAttachFreezerHit(hit);
-                              }}
-                              className={`cg-press shrink-0 rounded px-2 py-0.5 text-[11px] font-medium ${
-                                alreadyAttached
-                                  ? `${p.badgeNeutral} opacity-60 cursor-default`
-                                  : `${p.buttonPrimary} cursor-pointer`
-                              }`}
-                            >
-                              {alreadyAttached ? "Attached" : "+ Attach"}
-                            </button>
-                          </div>
-                        );
-                      })}
-
-                      {freezerScan.hits.length > 8 && (
-                        <button
-                          type="button"
-                          onClick={() => setShowAllFreezerHits((v) => !v)}
-                          className={`w-full rounded-md border py-1 text-[11px] font-medium cursor-pointer ${p.buttonSecondary}`}
-                        >
-                          {showAllFreezerHits
-                            ? "Show fewer hits"
-                            : `Show all ${freezerScan.hits.length} freezer hits (+${
-                                freezerScan.hits.length - 8
-                              } more)`}
-                        </button>
-                      )}
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
         {/* Primer List */}
         {analyzedPrimers.length === 0 ? (
           <div className="px-4 py-10 text-center">
@@ -3041,6 +2804,243 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {/* Check My Freezer — Workspace Oligo Binding Scan & Predicted PCR Amplicons (collapsed by default, at bottom) */}
+        {oligos.length > 0 && (
+          <div className={`border-t border-b ${p.border} ${p.surface}`}>
+            <button
+              type="button"
+              onClick={() => setShowFreezer((v) => !v)}
+              className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors cursor-pointer ${p.surfaceHover}`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Snowflake
+                  className={`h-3.5 w-3.5 shrink-0 ${
+                    p.isDark ? "text-cyan-300" : "text-cyan-700"
+                  }`}
+                />
+                <span className="text-[11px] font-semibold tracking-tight">
+                  Check My Freezer
+                </span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                    freezerScan.hits.length > 0
+                      ? p.isDark
+                        ? "bg-cyan-500/20 text-cyan-200 border border-cyan-500/35"
+                        : "bg-cyan-50 text-cyan-800 border border-cyan-300"
+                      : p.badgeNeutral
+                  }`}
+                >
+                  {freezerScan.hits.length} hit
+                  {freezerScan.hits.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              {showFreezer ? (
+                <ChevronUp className={`h-3.5 w-3.5 shrink-0 ${p.textMuted}`} />
+              ) : (
+                <ChevronDown className={`h-3.5 w-3.5 shrink-0 ${p.textMuted}`} />
+              )}
+            </button>
+
+            {showFreezer && (
+              <div className="px-3 pb-2.5 space-y-2">
+                {freezerScan.hits.length === 0 ? (
+                  <p className={`text-[11px] ${p.textMuted}`}>
+                    None of your {oligos.length} freezer oligos bind{" "}
+                    {construct.name} under current hybridization settings (3&prime;
+                    &ge; {hybParams.min3PrimeMatch} bp, Tm &ge; {hybParams.minTmC}°C).
+                  </p>
+                ) : (
+                  <>
+                    {/* Predicted PCR Amplicons from existing freezer pairs */}
+                    {freezerScan.amplicons.length > 0 && (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span
+                            className={`text-[11px] font-semibold uppercase tracking-wider ${p.textMuted}`}
+                          >
+                            Predicted PCR Products ({freezerScan.amplicons.length})
+                          </span>
+                          {freezerScan.amplicons.length > 4 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setShowAllFreezerAmplicons((v) => !v)
+                              }
+                              className={`text-[11px] cursor-pointer hover:underline ${
+                                p.isDark ? "text-indigo-300" : "text-indigo-700"
+                              }`}
+                            >
+                              {showAllFreezerAmplicons
+                                ? "Show fewer"
+                                : `Show all (${freezerScan.amplicons.length})`}
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1">
+                          {visibleFreezerAmplicons.map((amp, idx) => (
+                            <button
+                              key={`${amp.fwd.oligoId}-${amp.rev.oligoId}-${idx}`}
+                              type="button"
+                              onClick={() =>
+                                onSelectRange(amp.fwd.start, amp.rev.end)
+                              }
+                              className={`cg-press inline-flex items-center gap-1 rounded-md border px-2 py-1 font-mono text-[11px] tabular-nums cursor-pointer ${
+                                p.isDark
+                                  ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
+                                  : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+                              }`}
+                              title="Click to highlight predicted PCR amplicon on map"
+                            >
+                              <span>
+                                {amp.fwd.oligoName} + {amp.rev.oligoName}
+                              </span>
+                              <span>→</span>
+                              <strong>
+                                {amp.ampliconLength.toLocaleString()} bp
+                              </strong>
+                              <span className="opacity-85">
+                                · Ta {amp.taC.toFixed(1)}°C
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Matching Freezer Oligo Rows */}
+                    <div className="space-y-1">
+                      {visibleFreezerHits.map((hit, idx) => {
+                        const alreadyAttached = attachedSeqSet.has(
+                          hit.sequence.toUpperCase()
+                        );
+                        return (
+                          <div
+                            key={`${hit.oligoId}-${hit.start}-${idx}`}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => onSelectRange(hit.start, hit.end)}
+                            onKeyDown={(e) => {
+                              if (e.target !== e.currentTarget) return;
+                              if (e.key === "Enter" || e.key === " ") {
+                                e.preventDefault();
+                                onSelectRange(hit.start, hit.end);
+                              }
+                            }}
+                            className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 cursor-pointer transition-colors ${p.border} ${p.surfaceElevated} ${p.surfaceHover}`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                {hit.strand === 1 ? (
+                                  <ArrowRight
+                                    className={`h-3 w-3 shrink-0 ${
+                                      p.isDark
+                                        ? "text-emerald-300"
+                                        : "text-emerald-700"
+                                    }`}
+                                  />
+                                ) : (
+                                  <ArrowLeft
+                                    className={`h-3 w-3 shrink-0 ${
+                                      p.isDark
+                                        ? "text-amber-300"
+                                        : "text-amber-700"
+                                    }`}
+                                  />
+                                )}
+                                <span className="truncate text-[11px] font-semibold">
+                                  {hit.oligoName}
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-1 py-0.5 font-mono text-[11px] leading-none tabular-nums ${
+                                    hit.mismatches === 0
+                                      ? p.isDark
+                                        ? "bg-emerald-500/20 text-emerald-200"
+                                        : "bg-emerald-50 text-emerald-800"
+                                      : p.isDark
+                                        ? "bg-amber-500/20 text-amber-200"
+                                        : "bg-amber-50 text-amber-900"
+                                  }`}
+                                >
+                                  {hit.mismatches} mm
+                                </span>
+                                {hit.bindingKind === "5prime_only" && (
+                                  <span
+                                    className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] leading-none font-medium ${
+                                      p.isDark
+                                        ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                                        : "border-amber-300 bg-amber-50 text-amber-900"
+                                    }`}
+                                  >
+                                    5&prime;-only
+                                  </span>
+                                )}
+                              </div>
+                              <div
+                                className={`mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums ${p.textMuted}`}
+                              >
+                                <span>
+                                  {hit.start + 1}..{hit.end}
+                                </span>
+                                <span
+                                  className={
+                                    p.isDark ? "text-teal-300" : "text-teal-800"
+                                  }
+                                >
+                                  Tm {hit.annealingTm.toFixed(1)}°C
+                                </span>
+                                {hit.tailLength > 0 && (
+                                  <span
+                                    className={
+                                      p.isDark
+                                        ? "text-indigo-300"
+                                        : "text-indigo-700"
+                                    }
+                                  >
+                                    +{hit.tailLength} nt tail
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={alreadyAttached}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleAttachFreezerHit(hit);
+                              }}
+                              className={`cg-press shrink-0 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                alreadyAttached
+                                  ? `${p.badgeNeutral} opacity-60 cursor-default`
+                                  : `${p.buttonPrimary} cursor-pointer`
+                              }`}
+                            >
+                              {alreadyAttached ? "Attached" : "+ Attach"}
+                            </button>
+                          </div>
+                        );
+                      })}
+
+                      {freezerScan.hits.length > 8 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllFreezerHits((v) => !v)}
+                          className={`w-full rounded-md border py-1 text-[11px] font-medium cursor-pointer ${p.buttonSecondary}`}
+                        >
+                          {showAllFreezerHits
+                            ? "Show fewer hits"
+                            : `Show all ${freezerScan.hits.length} freezer hits (+${
+                                freezerScan.hits.length - 8
+                              } more)`}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>
