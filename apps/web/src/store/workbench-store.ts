@@ -2958,13 +2958,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         kind: "warning",
         title: impactDangerTitle,
         description: impactDangerDesc,
-        durationMs: 4500,
+        durationMs: 5500,
+        action: {
+          label: "Undo",
+          onClick: () => get().undo(),
+        },
       });
     } else if (!options?.silentToast) {
       state.addToast({
         kind: "success",
         title: summary,
         description: `${updated.sequence.length.toLocaleString()} ${unit} total`,
+        action: {
+          label: "Undo",
+          onClick: () => get().undo(),
+        },
       });
     }
   },

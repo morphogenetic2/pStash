@@ -553,8 +553,8 @@ export const TitleBar: React.FC = () => {
 
       {/* Right Controls */}
       <div className="flex items-center gap-1 shrink-0" data-no-drag>
-        {/* Undo / Redo (hidden below xl so 1024px tabs stay roomy) */}
-        <div className="hidden xl:flex items-center gap-0.5 mr-0.5">
+        {/* Undo / Redo */}
+        <div className="flex items-center gap-0.5 mr-0.5">
           <button
             type="button"
             disabled={!canUndo}

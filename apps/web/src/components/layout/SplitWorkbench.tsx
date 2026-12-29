@@ -21,10 +21,12 @@ import {
   Lock,
   Maximize2,
   Plus,
+  Redo2,
   RotateCw,
   Search,
   Sparkles,
   Trash2,
+  Undo2,
   Unlock,
   Upload,
   X,
@@ -62,6 +64,12 @@ import {
   searchConstructMatches,
 } from "./find-matches";
 import { ContextMenu, type ContextMenuItem, isOsiMobileHost } from "../common";
+import { InlineSequenceEditPopover } from "./InlineSequenceEditPopover";
+import {
+  type StagedSequenceEdit,
+  applyDirectEditKeyToDraft,
+  buildStagedPreview,
+} from "../../lib/inline-sequence-edit";
 import {
   buildPrimerFromSelection,
   resolvePrimerForRemoval,
@@ -101,6 +109,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const lastSyncPulseAt = useWorkbenchStore((s) => s.lastSyncPulseAt);
   const findBarOpen = useWorkbenchStore((s) => s.findBarOpen);
   const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
+  const undoStack = useWorkbenchStore((s) => s.undoStack);
+  const redoStack = useWorkbenchStore((s) => s.redoStack);
+  const undo = useWorkbenchStore((s) => s.undo);
+  const redo = useWorkbenchStore((s) => s.redo);
 
   const setSelection = useWorkbenchStore((s) => s.setSelection);
   const manualTranslationsByConstruct = useWorkbenchStore(
@@ -162,6 +174,32 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const [findIupac, setFindIupac] = useState(true);
   const [findMaxMismatches, setFindMaxMismatches] = useState<FindMaxMismatches>(0);
   const [findIdx, setFindIdx] = useState(0);
+  const [stagedEdit, setStagedEdit] = useState<StagedSequenceEdit | null>(null);
+  const stagedEditRef = useRef<StagedSequenceEdit | null>(null);
+  stagedEditRef.current = stagedEdit;
+
+  // Dismiss any pending inline staged edit when switching constructs or leaving Direct Edit mode
+  useEffect(() => {
+    setStagedEdit(null);
+  }, [construct?.id, directEditMode]);
+
+  const stagedPreview = useMemo(() => {
+    if (!construct || !stagedEdit || !directEditMode || construct.moleculeType === "protein") {
+      return null;
+    }
+    return buildStagedPreview(construct, cutSites, stagedEdit);
+  }, [construct, cutSites, directEditMode, stagedEdit]);
+
+  const canUndo = undoStack.length > 0;
+  const canRedo = redoStack.length > 0;
+  const lastUndoSummary = undoStack[undoStack.length - 1]?.summary;
+  const lastRedoSummary = redoStack[redoStack.length - 1]?.summary;
+  const undoTooltip = canUndo
+    ? `Undo: ${lastUndoSummary} (Ctrl+Z)`
+    : "Undo (Ctrl+Z)";
+  const redoTooltip = canRedo
+    ? `Redo: ${lastRedoSummary} (Ctrl+Y / Ctrl+Shift+Z)`
+    : "Redo (Ctrl+Y / Ctrl+Shift+Z)";
 
   // Right-click canvas context menu state
   const [canvasMenu, setCanvasMenu] = useState<{
@@ -566,64 +604,54 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     updateSequenceTracks({ translation: next.id });
   }, [sequenceTracks.translation, updateSequenceTracks]);
 
+  const handleConfirmStagedEdit = useCallback(() => {
+    const draft = stagedEditRef.current;
+    if (!draft) return;
+    stagedEditRef.current = null;
+    editActiveSequence(draft.mode, draft.start, draft.end, draft.sequence, {
+      silentToast: false,
+      warnOnCdsImpact: true,
+      preserveCaret: true,
+    });
+    setStagedEdit(null);
+    requestAnimationFrame(() => sequenceRef.current?.focus());
+  }, [editActiveSequence]);
+
+  const handleCancelStagedEdit = useCallback(() => {
+    stagedEditRef.current = null;
+    setStagedEdit(null);
+    requestAnimationFrame(() => sequenceRef.current?.focus());
+  }, []);
+
   const handleDirectEditKey = useCallback(
     (action: DirectEditKeyAction) => {
       if (!construct || !directEditMode || construct.moleculeType === "protein") return;
-      if (action.kind === "type") {
-        if (selection) {
-          editActiveSequence("replace", selection.start, selection.end, action.base, {
-            silentToast: true,
-            warnOnCdsImpact: true,
-            preserveCaret: true,
-          });
-        } else {
-          const caret = Math.max(0, Math.min(construct.sequence.length, cursorBp ?? 0));
-          editActiveSequence("insert", caret, caret, action.base, {
-            silentToast: true,
-            warnOnCdsImpact: true,
-            preserveCaret: true,
-          });
-        }
+      if (action.kind === "commit") {
+        handleConfirmStagedEdit();
         return;
       }
-      if (action.kind === "backspace") {
-        if (selection) {
-          editActiveSequence("delete", selection.start, selection.end, "", {
-            silentToast: true,
-            warnOnCdsImpact: true,
-            preserveCaret: true,
-          });
-        } else {
-          const caret = Math.max(0, Math.min(construct.sequence.length, cursorBp ?? 0));
-          if (caret > 0) {
-            editActiveSequence("delete", caret - 1, caret, "", {
-              silentToast: true,
-              warnOnCdsImpact: true,
-              preserveCaret: true,
-            });
-          }
-        }
+      if (action.kind === "cancel") {
+        handleCancelStagedEdit();
         return;
       }
-      if (selection) {
-        editActiveSequence("delete", selection.start, selection.end, "", {
-          silentToast: true,
-          warnOnCdsImpact: true,
-          preserveCaret: true,
-        });
-      } else {
-        const caret = Math.max(0, Math.min(construct.sequence.length, cursorBp ?? 0));
-        if (caret < construct.sequence.length) {
-          editActiveSequence("delete", caret, caret + 1, "", {
-            silentToast: true,
-            warnOnCdsImpact: true,
-            preserveCaret: true,
-          });
-        }
-      }
+      setStagedEdit((prev) =>
+        applyDirectEditKeyToDraft(prev, action, construct, selection, cursorBp),
+      );
     },
-    [construct, cursorBp, directEditMode, editActiveSequence, selection],
+    [
+      construct,
+      cursorBp,
+      directEditMode,
+      handleCancelStagedEdit,
+      handleConfirmStagedEdit,
+      selection,
+    ],
   );
+
+  const getStagedAnchorRect = useCallback(() => {
+    if (!stagedPreview) return null;
+    return sequenceRef.current?.getAnchorScreenRect(stagedPreview.leadingBp) ?? null;
+  }, [stagedPreview]);
 
   const handleQuickAddPrimer = useCallback(
     (strand: 1 | -1) => {
@@ -1817,7 +1845,49 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
+              {/* Always-accessible Undo / Redo controls right beside Sequence Editing */}
+              <div
+                className={`flex items-center gap-0.5 pr-1 mr-0.5 border-r ${
+                  isDark ? "border-white/[0.08]" : "border-slate-300/80"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={!canUndo}
+                  onClick={() => {
+                    setStagedEdit(null);
+                    undo();
+                  }}
+                  aria-label={undoTooltip}
+                  title={undoTooltip}
+                  className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-30 disabled:pointer-events-none ${
+                    isDark
+                      ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
+                      : "text-slate-700 hover:bg-slate-200/80 hover:text-slate-900"
+                  }`}
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  onClick={() => {
+                    setStagedEdit(null);
+                    redo();
+                  }}
+                  aria-label={redoTooltip}
+                  title={redoTooltip}
+                  className={`p-1 rounded transition-colors cursor-pointer disabled:opacity-30 disabled:pointer-events-none ${
+                    isDark
+                      ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
+                      : "text-slate-700 hover:bg-slate-200/80 hover:text-slate-900"
+                  }`}
+                >
+                  <Redo2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
               {construct.moleculeType !== "protein" && (
                 <button
                   type="button"
@@ -1878,26 +1948,33 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           <div className="flex-1 min-h-0 w-full">
             <SequenceCanvas
               ref={sequenceRef}
-              construct={construct}
-              cutSites={cutSites}
+              construct={stagedPreview ? stagedPreview.construct : construct}
+              cutSites={stagedPreview ? stagedPreview.cutSites : cutSites}
               alignments={classifiedAlignments}
               extraTranslationFeatures={manualTranslationsByConstruct[construct.id]}
-              selection={selection}
+              selection={stagedPreview ? null : selection}
               selectedFeatureId={selectedFeatureId}
               searchHighlights={
                 findBarOpen && findMatches.length > 0 ? findMatches : undefined
               }
               activeSearchIndex={findIdx}
               directEditMode={directEditMode && construct.moleculeType !== "protein"}
-              cursorBp={cursorBp}
+              cursorBp={stagedPreview ? stagedPreview.caretBp : cursorBp}
+              stagedEdit={stagedPreview ? stagedPreview.visual : null}
               theme={theme}
               fontPreset={fontPreset}
               colorBlindSafe={colorBlindSafe}
               tracks={effectiveSequenceTracks}
               primerHybridization={primerHybridization}
               className="w-full h-full"
-              onSelectionChange={setSelection}
-              onCursorChange={setCursorBp}
+              onSelectionChange={(nextSel) => {
+                if (stagedEdit) setStagedEdit(null);
+                setSelection(nextSel);
+              }}
+              onCursorChange={(nextBp) => {
+                if (stagedEdit) setStagedEdit(null);
+                setCursorBp(nextBp);
+              }}
               onDirectEditKey={handleDirectEditKey}
               onFeatureClick={handleFeatureClick}
               onFeatureDoubleClick={handleFeatureDoubleClick}
@@ -1921,6 +1998,18 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
             />
           </div>
         </div>
+      )}
+
+      {/* Compact Floating OK / Cancel Bar Anchored Below Leading Base of Live Staged Edit */}
+      {stagedEdit && stagedPreview && directEditMode && construct.moleculeType !== "protein" && (
+        <InlineSequenceEditPopover
+          staged={stagedEdit}
+          construct={construct}
+          theme={theme}
+          getAnchorRect={getStagedAnchorRect}
+          onConfirm={handleConfirmStagedEdit}
+          onCancel={handleCancelStagedEdit}
+        />
       )}
 
       {/* Right-Click Canvas Context Menu */}

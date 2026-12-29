@@ -147,7 +147,16 @@ export interface SequenceSearchHighlight {
 export type DirectEditKeyAction =
   | { kind: "type"; base: string }
   | { kind: "backspace" }
-  | { kind: "delete" };
+  | { kind: "delete" }
+  | { kind: "commit" }
+  | { kind: "cancel" };
+
+export interface StagedSequenceEditVisual {
+  mode: "insert" | "replace" | "delete";
+  start: number;
+  end: number;
+  wrapsOrigin?: boolean;
+}
 
 export interface SequenceCanvasProps {
   construct: Construct;
@@ -161,6 +170,7 @@ export interface SequenceCanvasProps {
   activeSearchIndex?: number;
   directEditMode?: boolean;
   cursorBp?: number | null;
+  stagedEdit?: StagedSequenceEditVisual | null;
   theme?: CanvasThemeMode;
   fontPreset?: FontPreset;
   colorBlindSafe?: boolean;
@@ -184,10 +194,21 @@ export interface SequenceCanvasProps {
   ) => void;
 }
 
+export interface SequenceCanvasAnchorRect {
+  /** Viewport client X coordinate of the base/caret left edge. */
+  x: number;
+  /** Viewport client Y coordinate of the top DNA strand at that row. */
+  y: number;
+  /** Height of the DNA strand band (top strand + optional complement) in viewport px. */
+  height: number;
+}
+
 export interface SequenceCanvasHandle {
   scrollToPosition: (bp: number, behavior?: "smooth" | "instant") => void;
   scrollToSelection: () => void;
   getVisibleRange: () => { start: number; end: number };
+  getAnchorScreenRect: (bp: number) => SequenceCanvasAnchorRect | null;
+  focus: () => void;
 }
 
 interface ScrollState {
@@ -545,6 +566,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       activeSearchIndex = 0,
       directEditMode = false,
       cursorBp = null,
+      stagedEdit = null,
       theme: themeMode = "dark",
       fontPreset,
       colorBlindSafe = false,
@@ -1199,6 +1221,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       activeSearchIndex,
       directEditMode,
       cursorBp,
+      stagedEdit,
       primerHybridization,
       onSelectionChange,
       onCursorChange,
@@ -1232,6 +1255,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       activeSearchIndex,
       directEditMode,
       cursorBp,
+      stagedEdit,
       primerHybridization,
       onSelectionChange,
       onCursorChange,
@@ -1639,6 +1663,23 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             }
           }
         }
+        const stagedIntervals: Array<[number, number]> = [];
+        if (p.stagedEdit) {
+          const norm = normalizeCircularRange(
+            p.stagedEdit.start,
+            p.stagedEdit.end,
+            p.seqLength,
+            isCircular,
+            p.stagedEdit.wrapsOrigin
+          );
+          if (norm.length > 0) {
+            if (norm.wrapsOrigin) {
+              stagedIntervals.push([norm.start, p.seqLength], [0, norm.end]);
+            } else {
+              stagedIntervals.push([norm.start, norm.end]);
+            }
+          }
+        }
 
         const hover = hoverRef.current;
         const featureHits: RectHitTarget<Feature>[] = [];
@@ -1769,6 +1810,35 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             }
           }
 
+          // 2b. Inline staged-edit background tint (emerald/amber box for insert/replace, rose tint for delete)
+          if (stagedIntervals.length > 0 && p.stagedEdit) {
+            const bandTop = rowTop + rm.topStrandY - 2;
+            const bandH = p.tracks.complement ? 38 : 21;
+            const mode = p.stagedEdit.mode;
+            const fillColor =
+              mode === "delete"
+                ? t.mode === "dark"
+                  ? "rgba(244, 63, 94, 0.18)"
+                  : "rgba(244, 63, 94, 0.12)"
+                : mode === "replace"
+                  ? t.mode === "dark"
+                    ? "rgba(245, 158, 11, 0.20)"
+                    : "rgba(245, 158, 11, 0.14)"
+                  : t.mode === "dark"
+                    ? "rgba(16, 185, 129, 0.20)"
+                    : "rgba(16, 185, 129, 0.14)";
+            for (const [is, ie] of stagedIntervals) {
+              const os = Math.max(rowStartBp, is);
+              const oe = Math.min(rowEndBp, ie);
+              if (oe <= os) continue;
+              const x1 = bpToRowX(os - rowStartBp) - 1;
+              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth + 1;
+              traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
+              ctx.fillStyle = fillColor;
+              ctx.fill();
+            }
+          }
+
           // 3. Hover column crosshair highlight
           if (hover && hover.bp >= rowStartBp && hover.bp < rowEndBp) {
             const hx = bpToRowX(hover.bp - rowStartBp);
@@ -1838,6 +1908,60 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 t.basesComplement.N;
               ctx.fillText(comp, cx, botBaseMidY);
             }
+          }
+
+          // 4b. Inline staged-edit foreground frame (crisp box for insert/replace, horizontal strikethrough for delete)
+          if (stagedIntervals.length > 0 && p.stagedEdit) {
+            const bandTop = rowTop + rm.topStrandY - 2;
+            const bandH = p.tracks.complement ? 38 : 21;
+            const mode = p.stagedEdit.mode;
+            ctx.save();
+            for (const [is, ie] of stagedIntervals) {
+              const os = Math.max(rowStartBp, is);
+              const oe = Math.min(rowEndBp, ie);
+              if (oe <= os) continue;
+              const x1 = bpToRowX(os - rowStartBp) - 1;
+              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth + 1;
+
+              if (mode === "delete") {
+                const delStroke = t.mode === "dark" ? "#FB7185" : "#E11D48";
+                // Subtle dashed rose outline around targeted span
+                traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
+                ctx.strokeStyle = withAlpha(delStroke, 0.7);
+                ctx.lineWidth = 1;
+                ctx.setLineDash([3, 2]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Crisp horizontal strikethrough through top & complement strand bases
+                ctx.strokeStyle = delStroke;
+                ctx.lineWidth = 1.75;
+                ctx.beginPath();
+                const topStrikeY = snapHairline(topBaseMidY, dpr);
+                ctx.moveTo(x1 + 1, topStrikeY);
+                ctx.lineTo(x2 - 1, topStrikeY);
+                if (p.tracks.complement) {
+                  const botStrikeY = snapHairline(botBaseMidY, dpr);
+                  ctx.moveTo(x1 + 1, botStrikeY);
+                  ctx.lineTo(x2 - 1, botStrikeY);
+                }
+                ctx.stroke();
+              } else {
+                const boxStroke =
+                  mode === "replace"
+                    ? t.mode === "dark"
+                      ? "#FBBF24"
+                      : "#D97706"
+                    : t.mode === "dark"
+                      ? "#34D399"
+                      : "#059669";
+                traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
+                ctx.strokeStyle = boxStroke;
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+              }
+            }
+            ctx.restore();
           }
 
           // 5. Restriction Enzyme Cleavage Glyphs (binary-searched + row-wrapping split brackets + deduplicated pills!)
@@ -3060,6 +3184,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       activeSearchIndex,
       directEditMode,
       cursorBp,
+      stagedEdit,
       themeMode,
       activeFontPreset,
       colorBlindSafe,
@@ -3200,6 +3325,52 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             0
           );
           return { start: v.visibleBpStart, end: v.visibleBpEnd };
+        },
+        getAnchorScreenRect: (bp: number) => {
+          const canvas = canvasRef.current;
+          if (!canvas) return null;
+          const rect = canvas.getBoundingClientRect();
+          const zoom = zoomScaleRef.current;
+          const { width } = getLogicalSize();
+          const table = getRowLayoutTable(width);
+          const m = table.baseMetrics;
+          const len = propsRef.current.seqLength;
+          const bandH = propsRef.current.tracks.complement ? 36 : 19;
+
+          if (len <= 0 || table.totalRows === 0) {
+            return {
+              x: rect.left + m.gutterWidth * zoom,
+              y: rect.top + m.topStrandY * zoom,
+              height: bandH * zoom,
+            };
+          }
+
+          const clamped = Math.max(0, Math.min(len, Math.floor(bp)));
+          let row: number;
+          let localX: number;
+          if (clamped >= len) {
+            row = table.totalRows - 1;
+            const rowStart = row * table.basesPerRow;
+            const rowLen = Math.max(1, len - rowStart);
+            localX =
+              colToPixelX(rowLen - 1, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx) +
+              m.charWidth;
+          } else {
+            const rc = bpToRowCol(clamped, table.basesPerRow);
+            row = Math.max(0, Math.min(table.totalRows - 1, rc.row));
+            localX = colToPixelX(rc.col, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx);
+          }
+
+          const rm = table.rows[row];
+          const localY = table.offsets[row] - scrollRef.current.scrollTop + rm.topStrandY;
+          return {
+            x: rect.left + localX * zoom,
+            y: rect.top + localY * zoom,
+            height: bandH * zoom,
+          };
+        },
+        focus: () => {
+          canvasRef.current?.focus({ preventScroll: true });
         },
       }),
       [getLogicalSize, getRowLayoutTable, scrollToPosition]
@@ -4012,13 +4183,14 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
-        // Direct Edit mode: caret navigation, base typing, Backspace & Delete
-        if (isDirect && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        // Direct Edit mode: caret navigation, base typing (both lower & Shift+uppercase), Backspace & Delete
+        if (isDirect && !e.metaKey && !e.ctrlKey && !e.altKey) {
           if (
-            e.key === "ArrowLeft" ||
-            e.key === "ArrowRight" ||
-            e.key === "ArrowUp" ||
-            e.key === "ArrowDown"
+            !e.shiftKey &&
+            (e.key === "ArrowLeft" ||
+              e.key === "ArrowRight" ||
+              e.key === "ArrowUp" ||
+              e.key === "ArrowDown")
           ) {
             e.preventDefault();
             const sel = activeSelectionRef.current;
@@ -4047,6 +4219,20 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             ensureBpVisible(nextCaret);
             scheduleRender();
             return;
+          }
+          if (propsRef.current.stagedEdit) {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              propsRef.current.onDirectEditKey?.({ kind: "commit" });
+              return;
+            }
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              propsRef.current.onDirectEditKey?.({ kind: "cancel" });
+              return;
+            }
           }
           if (e.key === "Backspace") {
             e.preventDefault();
