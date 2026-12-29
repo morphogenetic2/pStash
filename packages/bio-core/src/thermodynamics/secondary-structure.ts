@@ -631,6 +631,12 @@ export function analyzeHairpin(
       bestStemLen,
       bestStem3Start,
     ),
+    hairpinStructure: {
+      sequence: seq,
+      stem5Start: bestStem5Start,
+      stemLen: bestStemLen,
+      stem3Start: bestStem3Start,
+    },
     severity,
   };
 }

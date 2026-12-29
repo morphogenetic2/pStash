@@ -56,6 +56,7 @@ import {
   NonDnaGuard,
   SCIENTIFIC_HELP,
 } from "./MetricHelpPopover";
+import { HairpinSvgDiagram } from "./HairpinSvgDiagram";
 
 const POLYMERASES: Array<{ id: PolymeraseId; label: string }> = [
   { id: "q5", label: "NEB Q5" },
@@ -3005,9 +3006,19 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                                 {secondary.hairpin.deltaG.toFixed(1)} kcal/mol,
                                 Tm {secondary.hairpin.tm.toFixed(1)}°C)
                               </div>
-                              <pre className="mt-0.5 overflow-x-auto whitespace-pre text-[11px] leading-tight">
-                                {secondary.hairpin.alignmentDiagram}
-                              </pre>
+                              {secondary.hairpin.hairpinStructure ? (
+                                <HairpinSvgDiagram
+                                  structure={secondary.hairpin.hairpinStructure}
+                                  involves3PrimeEnd={
+                                    secondary.hairpin.involves3PrimeEnd
+                                  }
+                                  isDark={p.isDark}
+                                />
+                              ) : (
+                                <pre className="mt-0.5 overflow-x-auto whitespace-pre text-[11px] leading-tight">
+                                  {secondary.hairpin.alignmentDiagram}
+                                </pre>
+                              )}
                             </div>
                           )}
                           {secondary.selfDimer.alignmentDiagram && (

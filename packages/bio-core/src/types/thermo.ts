@@ -67,6 +67,17 @@ export interface TmResult {
   polymerase: PolymeraseId;
 }
 
+export interface HairpinStructureCoords {
+  /** Normalized 5' -> 3' oligonucleotide sequence used for folding. */
+  sequence: string;
+  /** 0-indexed start of the 5' stem arm. */
+  stem5Start: number;
+  /** Number of Watson-Crick base pairs in the stem. */
+  stemLen: number;
+  /** 0-indexed start of the 3' stem arm (runs antiparallel against the 5' arm). */
+  stem3Start: number;
+}
+
 export interface SecondaryStructureResult {
   kind: "hairpin" | "self_dimer" | "hetero_dimer";
   /** Minimum free energy ΔG in kcal/mol (more negative = stronger undesired structure). */
@@ -79,6 +90,8 @@ export interface SecondaryStructureResult {
   involves3PrimeEnd: boolean;
   /** ASCII alignment visualization of the predicted structure. */
   alignmentDiagram: string;
+  /** Structured stem-loop coordinates (populated for predicted hairpins with stemLength >= 3). */
+  hairpinStructure?: HairpinStructureCoords;
   /** Risk classification for wet-lab PCR reliability. */
   severity: "none" | "low" | "warning" | "critical";
 }
