@@ -63,6 +63,7 @@ import {
   colToPixelX,
   complementBase,
   computeBasesPerRow,
+  extendSelectionWithFeatureSpan,
   formatBp,
   getFeatureCircularSpan,
   getLinearFeatureSpans,
@@ -3966,6 +3967,39 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         }
 
         if (e.shiftKey && seqLenVal > 0) {
+          // Shift+Click on a feature selects the full feature (or extends the current selection to include it)
+          const featHit = hitTestRects(x, y, featureHitsRef.current, 1);
+          if (featHit) {
+            const isCircular = propsRef.current.construct.topology === "circular";
+            const featSpan = isCircular
+              ? getFeatureCircularSpan(featHit.data, seqLenVal)
+              : (() => {
+                  const spans = getLinearFeatureSpans(featHit.data, seqLenVal);
+                  return spans.length > 0
+                    ? {
+                        start: spans[0].start,
+                        end: spans[spans.length - 1].end,
+                        wrapsOrigin: false,
+                        length: spans[spans.length - 1].end - spans[0].start,
+                      }
+                    : { start: 0, end: 0, wrapsOrigin: false, length: 0 };
+                })();
+            if (featSpan.length > 0) {
+              const nextSel = extendSelectionWithFeatureSpan(
+                activeSelectionRef.current,
+                featSpan,
+                seqLenVal,
+                isCircular,
+              );
+              selectionAnchorRef.current = nextSel.start;
+              selectionFocusRef.current = nextSel.end;
+              activeSelectionRef.current = nextSel;
+              emitThrottledSelection(nextSel, true);
+              scheduleRender();
+              return;
+            }
+          }
+
           const anchor =
             selectionAnchorRef.current ??
             activeSelectionRef.current?.start ??

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { colToPixelX, pixelXToFullCoverBoundary } from "./geometry";
+import {
+  colToPixelX,
+  extendSelectionWithFeatureSpan,
+  pixelXToFullCoverBoundary,
+} from "./geometry";
 
 describe("pixelXToFullCoverBoundary (full-base-coverage drag selection)", () => {
   const gutter = 60;
@@ -126,5 +130,55 @@ describe("pixelXToFullCoverBoundary (full-base-coverage drag selection)", () => 
         groupGap,
       ),
     ).toBe(0);
+  });
+});
+
+describe("extendSelectionWithFeatureSpan (Shift+Click multi-feature selection)", () => {
+  it("selects the full feature when nothing is selected, then extends across subsequent Shift+Clicked features", () => {
+    // 1. Shift+Click Feature 1 (500..1200) with no selection -> selects Feature 1
+    const sel1 = extendSelectionWithFeatureSpan(
+      null,
+      { start: 500, end: 1200, wrapsOrigin: false },
+      10000,
+      true,
+    );
+    expect(sel1).toEqual({ start: 500, end: 1200, wrapsOrigin: false });
+
+    // 2. Shift+Click Feature 2 (1500..2200) -> extends to 500..2200
+    const sel2 = extendSelectionWithFeatureSpan(
+      sel1,
+      { start: 1500, end: 2200, wrapsOrigin: false },
+      10000,
+      true,
+    );
+    expect(sel2).toEqual({ start: 500, end: 2200, wrapsOrigin: false });
+
+    // 3. Shift+Click Feature 0 (200..450) upstream -> extends to 200..2200
+    const sel3 = extendSelectionWithFeatureSpan(
+      sel2,
+      { start: 200, end: 450, wrapsOrigin: false },
+      10000,
+      true,
+    );
+    expect(sel3).toEqual({ start: 200, end: 2200, wrapsOrigin: false });
+  });
+
+  it("picks the shorter origin-wrapping arc when Shift+Clicking features across origin 0 on circular plasmids", () => {
+    const sel = extendSelectionWithFeatureSpan(
+      { start: 9200, end: 9800, wrapsOrigin: false },
+      { start: 100, end: 600, wrapsOrigin: false },
+      10000,
+      true,
+    );
+    expect(sel).toEqual({ start: 9200, end: 600, wrapsOrigin: true });
+
+    // Linear construct never wraps across origin
+    const linSel = extendSelectionWithFeatureSpan(
+      { start: 9200, end: 9800, wrapsOrigin: false },
+      { start: 100, end: 600, wrapsOrigin: false },
+      10000,
+      false,
+    );
+    expect(linSel).toEqual({ start: 100, end: 9800, wrapsOrigin: false });
   });
 });

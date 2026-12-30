@@ -1105,6 +1105,102 @@ export function pixelXToFullCoverBoundary(
   return bp >= anchorBoundary ? bp : bp + 1;
 }
 
+/**
+ * Extends an existing selection to also include a clicked feature span (Shift+Click on features).
+ * - If no selection is active, selects the clicked feature cleanly.
+ * - On linear constructs, expands `[min(start), max(end))`.
+ * - On circular constructs, picks the shorter covering arc (naturally supporting
+ *   multi-feature selections that span across origin 0).
+ */
+export function extendSelectionWithFeatureSpan(
+  current: SequenceSelection | null,
+  featureSpan: { start: number; end: number; wrapsOrigin?: boolean },
+  seqLength: number,
+  circular: boolean,
+): SequenceSelection {
+  const featNorm = normalizeCircularRange(
+    featureSpan.start,
+    featureSpan.end,
+    seqLength,
+    circular,
+    featureSpan.wrapsOrigin,
+  );
+  if (seqLength <= 0 || featNorm.length <= 0) {
+    return current ?? { start: 0, end: 0, wrapsOrigin: false };
+  }
+
+  if (!current) {
+    return {
+      start: featNorm.start,
+      end: featNorm.end,
+      wrapsOrigin: featNorm.wrapsOrigin,
+    };
+  }
+
+  const curNorm = normalizeCircularRange(
+    current.start,
+    current.end,
+    seqLength,
+    circular,
+    current.wrapsOrigin,
+  );
+  if (curNorm.length <= 0) {
+    return {
+      start: featNorm.start,
+      end: featNorm.end,
+      wrapsOrigin: featNorm.wrapsOrigin,
+    };
+  }
+
+  if (!circular) {
+    return {
+      start: Math.min(curNorm.start, featNorm.start),
+      end: Math.max(curNorm.end, featNorm.end),
+      wrapsOrigin: false,
+    };
+  }
+
+  // Unwrap both arcs on the circle and choose the minimal bounding arc covering both
+  const c0 = curNorm.start;
+  const c1 = curNorm.wrapsOrigin ? curNorm.end + seqLength : curNorm.end;
+  const f0 = featNorm.start;
+  const f1 = featNorm.wrapsOrigin ? featNorm.end + seqLength : featNorm.end;
+
+  let bestStart = c0;
+  let bestEnd = c1;
+  let bestLen = Infinity;
+
+  for (const shift of [-seqLength, 0, seqLength]) {
+    const u0 = Math.min(c0, f0 + shift);
+    const u1 = Math.max(c1, f1 + shift);
+    const len = u1 - u0;
+    if (len < bestLen) {
+      bestLen = len;
+      bestStart = u0;
+      bestEnd = u1;
+    }
+  }
+
+  if (bestLen >= seqLength) {
+    return { start: 0, end: seqLength, wrapsOrigin: false };
+  }
+
+  const normStart = wrapBp(bestStart, seqLength);
+  const rawEnd = bestStart + bestLen;
+  const normEnd =
+    rawEnd > 0 && rawEnd % seqLength === 0 && normStart === 0
+      ? seqLength
+      : rawEnd === seqLength && normStart < seqLength
+        ? seqLength
+        : wrapBp(rawEnd, seqLength);
+
+  return {
+    start: normStart,
+    end: normEnd,
+    wrapsOrigin: normStart > normEnd,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Hit-Testing Helpers
 // ---------------------------------------------------------------------------

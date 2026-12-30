@@ -61,6 +61,7 @@ import {
   computeCircularLod,
   computeGcContent,
   computeGcProfile,
+  extendSelectionWithFeatureSpan,
   formatBp,
   getFeatureCircularSpan,
   hitTestCircularArcs,
@@ -2444,16 +2445,28 @@ export const CircularMapCanvas = forwardRef<CircularMapCanvasHandle, CircularMap
                 clientY: e.clientY,
                 time: nowTs,
               };
-              propsRef.current.onFeatureClick?.(hit.feature);
               const span = getFeatureCircularSpan(hit.feature, propsRef.current.seqLength);
-              if (span.length > 0) {
-                const featSel: SequenceSelection = {
-                  start: span.start,
-                  end: span.end,
-                  wrapsOrigin: span.wrapsOrigin,
-                };
-                activeSelectionRef.current = featSel;
-                emitThrottledSelection(featSel, true);
+              if (e.shiftKey && span.length > 0) {
+                const nextSel = extendSelectionWithFeatureSpan(
+                  activeSelectionRef.current,
+                  span,
+                  propsRef.current.seqLength,
+                  propsRef.current.construct.topology === "circular",
+                );
+                activeSelectionRef.current = nextSel;
+                emitThrottledSelection(nextSel, true);
+                propsRef.current.onSelectionCommit?.(nextSel, span.start);
+              } else {
+                propsRef.current.onFeatureClick?.(hit.feature);
+                if (span.length > 0) {
+                  const featSel: SequenceSelection = {
+                    start: span.start,
+                    end: span.end,
+                    wrapsOrigin: span.wrapsOrigin,
+                  };
+                  activeSelectionRef.current = featSel;
+                  emitThrottledSelection(featSel, true);
+                }
               }
             } else if (hit?.kind === "enzyme") {
               lastClickTargetRef.current = {

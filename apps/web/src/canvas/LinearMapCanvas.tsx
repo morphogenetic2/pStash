@@ -41,6 +41,7 @@ import {
   type SequenceSelection,
   clampBp,
   computeLinearLod,
+  extendSelectionWithFeatureSpan,
   formatBp,
   getFeatureCircularSpan,
   getLinearFeatureSpans,
@@ -1517,26 +1518,38 @@ export const LinearMapCanvas = forwardRef<LinearMapCanvasHandle, LinearMapCanvas
                 clientY: e.clientY,
                 time: nowTs,
               };
-              propsRef.current.onFeatureClick?.(feat.data);
               const len = propsRef.current.seqLength;
-              if (propsRef.current.construct.topology === "circular") {
-                const span = getFeatureCircularSpan(feat.data, len);
-                if (span.length > 0) {
-                  const sel: SequenceSelection = {
-                    start: span.start,
-                    end: span.end,
-                    wrapsOrigin: span.wrapsOrigin,
-                  };
-                  activeSelectionRef.current = sel;
-                  emitThrottledSelection(sel, true);
-                }
+              const isCircular = propsRef.current.construct.topology === "circular";
+              const featSpan = isCircular
+                ? getFeatureCircularSpan(feat.data, len)
+                : (() => {
+                    const spans = getLinearFeatureSpans(feat.data, len);
+                    return spans.length > 0
+                      ? {
+                          start: spans[0].start,
+                          end: spans[spans.length - 1].end,
+                          wrapsOrigin: false,
+                          length: spans[spans.length - 1].end - spans[0].start,
+                        }
+                      : { start: 0, end: 0, wrapsOrigin: false, length: 0 };
+                  })();
+              if (e.shiftKey && featSpan.length > 0) {
+                const nextSel = extendSelectionWithFeatureSpan(
+                  activeSelectionRef.current,
+                  featSpan,
+                  len,
+                  isCircular,
+                );
+                activeSelectionRef.current = nextSel;
+                emitThrottledSelection(nextSel, true);
+                propsRef.current.onSelectionCommit?.(nextSel, featSpan.start);
               } else {
-                const spans = getLinearFeatureSpans(feat.data, len);
-                if (spans.length > 0) {
+                propsRef.current.onFeatureClick?.(feat.data);
+                if (featSpan.length > 0) {
                   const sel: SequenceSelection = {
-                    start: spans[0].start,
-                    end: spans[spans.length - 1].end,
-                    wrapsOrigin: false,
+                    start: featSpan.start,
+                    end: featSpan.end,
+                    wrapsOrigin: featSpan.wrapsOrigin,
                   };
                   activeSelectionRef.current = sel;
                   emitThrottledSelection(sel, true);
