@@ -8,6 +8,8 @@ import {
   FlaskConical,
   Grid,
   Layers,
+  Maximize2,
+  Minimize2,
   Scissors,
   Sparkles,
   X,
@@ -206,6 +208,7 @@ export const CloningWizardModal: React.FC<
   } | null>(null);
   const [autoLogOnAssemble, setAutoLogOnAssemble] = useState(false);
   const [loggedNotice, setLoggedNotice] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
@@ -397,9 +400,9 @@ export const CloningWizardModal: React.FC<
   return (
     <div
       data-modal="cloning-wizard"
-      className={`fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-5 backdrop-blur-md cg-backdrop-in ${
-        t.isDark ? "bg-black/75" : "bg-slate-900/45"
-      }`}
+      className={`fixed inset-0 z-50 flex items-center justify-center backdrop-blur-md cg-backdrop-in ${
+        isMaximized ? "p-0" : "p-2 sm:p-5"
+      } ${t.isDark ? "bg-black/75" : "bg-slate-900/45"}`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -410,12 +413,20 @@ export const CloningWizardModal: React.FC<
       <div
         ref={dialogRef}
         tabIndex={-1}
-        className={`relative flex flex-col w-full max-w-[1220px] h-[94vh] sm:h-[92vh] max-h-[880px] rounded-2xl border shadow-2xl overflow-hidden cg-modal-in ${t.modalBg}`}
-        style={{
-          boxShadow: t.isDark
-            ? "0 25px 70px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255,255,255,0.06)"
-            : "0 25px 60px -15px rgba(15, 23, 42, 0.25)",
-        }}
+        className={`relative flex flex-col overflow-hidden cg-modal-in transition-all duration-150 ${
+          isMaximized
+            ? "w-screen h-screen max-w-none max-h-none rounded-none border-0"
+            : "w-full max-w-[1220px] h-[94vh] sm:h-[92vh] max-h-[880px] rounded-2xl border shadow-2xl"
+        } ${t.modalBg}`}
+        style={
+          isMaximized
+            ? undefined
+            : {
+                boxShadow: t.isDark
+                  ? "0 25px 70px -12px rgba(0, 0, 0, 0.75), 0 0 0 1px rgba(255,255,255,0.06)"
+                  : "0 25px 60px -15px rgba(15, 23, 42, 0.25)",
+              }
+        }
       >
         {/* Header */}
         <div
@@ -484,6 +495,20 @@ export const CloningWizardModal: React.FC<
             >
               Alt+Shift+1–7 switch · Esc close
             </span>
+            <button
+              type="button"
+              onClick={() => setIsMaximized((v) => !v)}
+              aria-label={isMaximized ? "Restore modal size" : "Maximize cloning studio"}
+              aria-pressed={isMaximized}
+              title={isMaximized ? "Restore window size" : "Maximize to full screen"}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer ${t.buttonGhost}`}
+            >
+              {isMaximized ? (
+                <Minimize2 className="w-4 h-4" />
+              ) : (
+                <Maximize2 className="w-4 h-4" />
+              )}
+            </button>
             <button
               type="button"
               onClick={onClose}

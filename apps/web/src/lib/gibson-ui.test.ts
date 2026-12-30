@@ -4,13 +4,21 @@ import {
   GIBSON_INVERSE_SELECTION_ID,
   GIBSON_SELECTION_ID,
   applyVectorFlushModes,
+  buildConstructBaseSegment,
   buildGibsonSchematicLayout,
+  buildJunctionBaseAlignment,
   clearVectorFlushModes,
   computeConstructSelectionOptions,
+  computeSlotBaseBudget,
+  computeStripBaseBudgets,
+  hueDistanceDeg,
   isFragmentFlush,
   pickDistinctFragmentColor,
   resolveGibsonPartDraft,
+  resolveJunctionModesFromMap,
+  setVectorFlushInMap,
   toggleJunctionPrimer,
+  toggleJunctionPrimerInMap,
 } from "./gibson-ui";
 
 function makePlasmid(id: string, name: string, seq: string): Construct {
@@ -153,10 +161,14 @@ describe("Gibson UI helpers & per-junction primer overlap modes", () => {
     expect(insRev.tailLength).toBe(24);
   });
 
-  it("picks distinct fragment colors avoiding already-used colors", () => {
+  it("picks maximally distinct complementary/triadic fragment colors", () => {
     const c1 = pickDistinctFragmentColor([], () => 0);
     const c2 = pickDistinctFragmentColor([c1], () => 0);
+    const c3 = pickDistinctFragmentColor([c1, c2], () => 0);
     expect(c1).not.toBe(c2);
+    expect(hueDistanceDeg(c1, c2)).toBeGreaterThanOrEqual(120);
+    expect(hueDistanceDeg(c1, c3)).toBeGreaterThanOrEqual(60);
+    expect(hueDistanceDeg(c2, c3)).toBeGreaterThanOrEqual(60);
   });
 
   it("centers inserts between split broken-end vector arms for circular assemblies and keeps clean sequential ends for linear", () => {
@@ -206,5 +218,122 @@ describe("Gibson UI helpers & per-junction primer overlap modes", () => {
     ]);
     expect(lin.slots.every((s) => !s.brokenLeft && !s.brokenRight)).toBe(true);
     expect(lin.junctionOrder).toEqual([0]);
+  });
+
+  it("keys junction overlap modes by fragment pair UIDs so reordering/deleting never scrambles junctions", () => {
+    const pVec = { uid: "u-vec" };
+    const pA = { uid: "u-a" };
+    const pB = { uid: "u-b" };
+
+    // Order: [Vec, A, B] circular -> junctions: 0:(Vec->A), 1:(A->B), 2:(B->Vec)
+    let map = setVectorFlushInMap([pVec, pA, pB], 0, "circular", {}, true);
+    // Also customize A->B (junction 1) so right primer gets 100% ("right")
+    map = toggleJunctionPrimerInMap([pVec, pA, pB], "circular", map, 1, "right");
+    expect(resolveJunctionModesFromMap([pVec, pA, pB], "circular", map)).toEqual([
+      "right", // Vec->A (Vec flush)
+      "right", // A->B (custom)
+      "left",  // B->Vec (Vec flush)
+    ]);
+
+    // Move Vec down to middle: [A, B, Vec] -> A->B is now junction 0 and KEEPS its "right" mode,
+    // B->Vec is now junction 1 and KEEPS its "left" mode, Vec->A is now junction 2 and KEEPS "right"!
+    expect(resolveJunctionModesFromMap([pA, pB, pVec], "circular", map)).toEqual([
+      "right", // A->B preserved
+      "left",  // B->Vec preserved
+      "right", // Vec->A preserved
+    ]);
+
+    // Swap A and B: [Vec, B, A] -> newly formed junctions Vec->B, B->A, A->Vec cleanly default to "split"
+    // instead of inheriting stale positional modes!
+    expect(resolveJunctionModesFromMap([pVec, pB, pA], "circular", map)).toEqual([
+      "split",
+      "split",
+      "split",
+    ]);
+  });
+
+  it("aligns junction paired DNA and Fwd/Rev primers column-for-column in View bases mode", () => {
+    const vec = makePlasmid("v", "pVector", vecSeq);
+    const ins = makePlasmid("i", "Insert", insSeq);
+
+    const result = cloneGibsonAssembly({
+      parts: [
+        { construct: vec, label: "pVector" },
+        { construct: ins, label: "Insert" },
+      ],
+      overlapLength: 20,
+      junctionOverlapModes: ["split", "split"],
+      outputTopology: "circular",
+    });
+
+    // Junction 0: pVector -> Insert (Left Rev = primers[1], Right Fwd = primers[2])
+    const aln = buildJunctionBaseAlignment(
+      vecSeq,
+      insSeq,
+      result.primers[1],
+      result.primers[2],
+      4,
+    );
+
+    // Fwd primer (5'->3') must match assembled top strand across the junction
+    expect(aln.dnaLeftTop.endsWith(aln.fwdTailSeq)).toBe(true);
+    expect(aln.dnaRightTop.startsWith(aln.fwdAnnealSeq)).toBe(true);
+    expect(aln.fwdLeftPad + aln.fwdTailSeq.length).toBe(aln.leftCols);
+
+    // Rev primer displayed 3'<-5' must match assembled bottom complement strand across the junction
+    expect(aln.dnaLeftBot.endsWith(aln.revAnnealDisplay)).toBe(true);
+    expect(aln.dnaRightBot.startsWith(aln.revTailDisplay)).toBe(true);
+    expect(aln.revLeftPad + aln.revAnnealDisplay.length).toBe(aln.leftCols);
+
+    // Construct base strip truncates inserts > 32 bp to 14 bp on each end with hiddenBp in middle
+    const truncIns = buildConstructBaseSegment(insSeq, "full", false);
+    expect(truncIns.leadingTop).toBe(insSeq.slice(0, 14).toUpperCase());
+    expect(truncIns.trailingTop).toBe(insSeq.slice(-14).toUpperCase());
+    expect(truncIns.hiddenBp).toBe(insSeq.length - 28);
+
+    // Expanding shows the entire insert cleanly
+    const expandedIns = buildConstructBaseSegment(insSeq, "full", true);
+    expect(expandedIns.hiddenBp).toBe(0);
+    expect(expandedIns.leadingTop).toBe(insSeq.toUpperCase());
+
+    const longArm = buildConstructBaseSegment(vecSeq, "left-arm", false, 32, 14);
+    expect(longArm.trailingTop).toBe(vecSeq.slice(-14).toUpperCase());
+    expect(longArm.hiddenBp).toBe(vecSeq.length - 14);
+
+    // Dynamic width budget fills wider slots with more junction-adjacent bases
+    const narrow = computeSlotBaseBudget(220, "full");
+    const wide = computeSlotBaseBudget(540, "full");
+    expect(wide.edgeWindow).toBeGreaterThan(narrow.edgeWindow);
+    expect(wide.maxFullBp).toBeGreaterThan(narrow.maxFullBp);
+
+    // Strip-wide allocator distributes full container width evenly across 4 inserts + 2 vector arms
+    const multiSlots = [
+      { lengthBp: 9499, arm: "left-arm" as const },
+      { lengthBp: 192, arm: "full" as const },
+      { lengthBp: 324, arm: "full" as const },
+      { lengthBp: 225, arm: "full" as const },
+      { lengthBp: 456, arm: "full" as const },
+      { lengthBp: 9499, arm: "right-arm" as const },
+    ];
+    const multiBudgets = computeStripBaseBudgets(multiSlots, 1740, 7.4);
+    expect(multiBudgets).toHaveLength(6);
+    // Inserts get generous flanks (>= 15 bp per side = >= 30 bp visible each) instead of being starved
+    for (let i = 1; i <= 4; i++) {
+      expect(multiBudgets[i].edgeWindow).toBeGreaterThanOrEqual(15);
+    }
+    // Left and right vector arms remain symmetric
+    expect(multiBudgets[0].edgeWindow).toBe(multiBudgets[5].edgeWindow);
+
+    // Short linker fragment fits completely without truncation while flanking arms absorb remaining width
+    const withShort = computeStripBaseBudgets(
+      [
+        { lengthBp: 9000, arm: "left-arm" },
+        { lengthBp: 18, arm: "full" },
+        { lengthBp: 9000, arm: "right-arm" },
+      ],
+      1000,
+      7.4,
+    );
+    expect(withShort[1].maxFullBp).toBeGreaterThanOrEqual(18);
   });
 });

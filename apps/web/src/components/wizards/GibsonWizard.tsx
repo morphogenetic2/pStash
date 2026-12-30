@@ -45,14 +45,15 @@ import { useWorkbenchStore } from "../../store/workbench-store";
 import {
   GIBSON_INVERSE_SELECTION_ID,
   GIBSON_SELECTION_ID,
-  applyVectorFlushModes,
-  clearVectorFlushModes,
   computeConstructSelectionOptions,
   cycleFragmentColor,
+  extractCloningPartSequence,
   isFragmentFlush,
   pickDistinctFragmentColor,
   resolveGibsonPartDraft,
-  toggleJunctionPrimer,
+  resolveJunctionModesFromMap,
+  setVectorFlushInMap,
+  toggleJunctionPrimerInMap,
   type GibsonPartDraft,
 } from "../../lib/gibson-ui";
 import {
@@ -170,9 +171,9 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
   const [parts, setParts] = useState<GibsonPartDraft[]>(() =>
     makeInitialGibsonParts(dnaConstructs, activeDnaConstruct),
   );
-  const [junctionModes, setJunctionModes] = useState<GibsonJunctionOverlapMode[]>(
-    () => ["split", "split"],
-  );
+  const [junctionModeMap, setJunctionModeMap] = useState<
+    Record<string, GibsonJunctionOverlapMode>
+  >({});
   const [method, setMethod] = useState<SeamlessHomologyMethod>("gibson");
   const [autoOverlap, setAutoOverlap] = useState(true);
   const [overlapLength, setOverlapLength] = useState(25);
@@ -222,14 +223,11 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     });
   }, [dnaConstructs]);
 
-  // Keep junctionModes length aligned with parts & topology
-  useEffect(() => {
-    const needed = topology === "circular" ? parts.length : Math.max(0, parts.length - 1);
-    setJunctionModes((prev) => {
-      if (prev.length === needed) return prev;
-      return Array.from({ length: needed }, (_, i) => prev[i] ?? "split");
-    });
-  }, [parts.length, topology]);
+  // Derive positional junction modes from UID-pair map so reordering/removing parts never scrambles overlaps
+  const junctionModes = useMemo(
+    () => resolveJunctionModesFromMap(parts, topology, junctionModeMap),
+    [parts, topology, junctionModeMap],
+  );
 
   const addPart = () => {
     const fallbackConstruct = dnaConstructs[parts.length % Math.max(1, dnaConstructs.length)];
@@ -281,10 +279,14 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
   };
 
   const toggleVectorFlush = (index: number) => {
-    setJunctionModes((prev) =>
-      isFragmentFlush(parts.length, index, topology, prev)
-        ? clearVectorFlushModes(parts.length, index, topology, prev)
-        : applyVectorFlushModes(parts.length, index, topology, prev),
+    const currentlyFlushed = isFragmentFlush(
+      parts.length,
+      index,
+      topology,
+      junctionModes,
+    );
+    setJunctionModeMap((prev) =>
+      setVectorFlushInMap(parts, index, topology, prev, !currentlyFlushed),
     );
   };
 
@@ -292,14 +294,9 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
     junctionIndex: number,
     side: "left" | "right",
   ) => {
-    setJunctionModes((prev) => {
-      const needed = topology === "circular" ? parts.length : Math.max(0, parts.length - 1);
-      const next = Array.from({ length: needed }, (_, i) => prev[i] ?? "split");
-      if (junctionIndex >= 0 && junctionIndex < next.length) {
-        next[junctionIndex] = toggleJunctionPrimer(next[junctionIndex], side);
-      }
-      return next;
-    });
+    setJunctionModeMap((prev) =>
+      toggleJunctionPrimerInMap(parts, topology, prev, junctionIndex, side),
+    );
   };
 
   const resolvedParts = useMemo(() => {
@@ -1008,6 +1005,15 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                           ? selectedFeat.name
                           : selectedConstruct.name
                     : `Part_${idx + 1}`;
+              const resolvedPart = resolveGibsonPartDraft(
+                part,
+                dnaConstructs,
+                selectionsByConstructId,
+                `Part_${idx + 1}`,
+              );
+              const sequence = resolvedPart
+                ? extractCloningPartSequence(resolvedPart)
+                : "";
               return {
                 uid: part.uid,
                 index: idx,
@@ -1016,10 +1022,12 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                 color: part.color,
                 isVector: Boolean(part.isVector),
                 reverseComplement: part.reverseComplement,
+                sequence,
               };
             })}
             junctions={simulation.result?.junctions ?? []}
             junctionModes={junctionModes}
+            primers={simulation.result?.primers ?? []}
             outputTopology={topology}
             theme={t}
             onTogglePrimer={handleToggleJunctionPrimer}

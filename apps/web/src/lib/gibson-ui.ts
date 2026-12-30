@@ -1,7 +1,11 @@
-import type {
-  CloningPart,
-  Construct,
-  GibsonJunctionOverlapMode,
+import {
+  complement,
+  reverseComplement,
+  sliceCircular,
+  type CloningPart,
+  type Construct,
+  type GibsonJunctionOverlapMode,
+  type Primer,
 } from "@pstash/bio-core";
 import type { BaseSelection } from "../store/workbench-store";
 import {
@@ -14,19 +18,43 @@ import {
 export const GIBSON_SELECTION_ID = "__selection__";
 export const GIBSON_INVERSE_SELECTION_ID = "__inverse_selection__";
 
-/** High-contrast, visually distinct palette for fragment color swatches & schematic bars. */
+/** High-contrast, perceptually distinct palette legible on both light and dark backgrounds. */
 export const FRAGMENT_COLOR_PALETTE: readonly string[] = [
-  "#6366F1", // Indigo
-  "#10B981", // Emerald
-  "#F59E0B", // Amber
-  "#F43F5E", // Rose
-  "#06B6D4", // Cyan
-  "#A855F7", // Violet
-  "#F97316", // Orange
-  "#14B8A6", // Teal
-  "#EC4899", // Pink
-  "#84CC16", // Lime
+  "#4338CA", // Deep Indigo (243°)
+  "#047857", // Deep Emerald (161°)
+  "#C2410C", // Burnt Orange (21°)
+  "#7E22CE", // Royal Purple (271°)
+  "#0369A1", // Deep Ocean Blue (200°)
+  "#B91C1C", // Deep Crimson (0°)
+  "#B45309", // Deep Amber (32°)
+  "#0F766E", // Deep Teal (175°)
+  "#BE185D", // Deep Magenta (333°)
+  "#15803D", // Forest Green (142°)
 ];
+
+/** Compute HSV/HSL hue in degrees [0, 360) for a #RRGGBB hex color. */
+function hexToHueDeg(hex: string): number {
+  const clean = hex.replace("#", "").trim();
+  if (clean.length !== 6) return 0;
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const d = max - min;
+  if (d === 0) return 0;
+  let h = 0;
+  if (max === r) h = ((g - b) / d) % 6;
+  else if (max === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return ((h * 60) % 360 + 360) % 360;
+}
+
+/** Shortest circular distance in degrees [0, 180] between two hues. */
+export function hueDistanceDeg(hexA: string, hexB: string): number {
+  const diff = Math.abs(hexToHueDeg(hexA) - hexToHueDeg(hexB)) % 360;
+  return diff > 180 ? 360 - diff : diff;
+}
 
 export interface GibsonPartDraft extends PartDraft {
   color: string;
@@ -51,13 +79,38 @@ export function pickDistinctFragmentColor(
   usedColors: readonly string[],
   randomFn: () => number = Math.random,
 ): string {
+  if (usedColors.length === 0) {
+    const idx = Math.floor(randomFn() * FRAGMENT_COLOR_PALETTE.length) % FRAGMENT_COLOR_PALETTE.length;
+    return FRAGMENT_COLOR_PALETTE[idx];
+  }
+
   const used = new Set(usedColors.map((c) => c.toLowerCase()));
-  const available = FRAGMENT_COLOR_PALETTE.filter(
+  const candidates = FRAGMENT_COLOR_PALETTE.filter(
     (c) => !used.has(c.toLowerCase()),
   );
-  const pool = available.length > 0 ? available : FRAGMENT_COLOR_PALETTE;
-  const idx = Math.floor(randomFn() * pool.length) % pool.length;
-  return pool[idx];
+  const pool = candidates.length > 0 ? candidates : FRAGMENT_COLOR_PALETTE;
+
+  // Maximize the minimum angular hue separation from all existing fragment colors
+  // (favoring complementary ~180° for 2 parts, triadic ~120° for 3 parts, etc.)
+  let bestColor = pool[0];
+  let bestScore = -1;
+  const lastColor = usedColors[usedColors.length - 1];
+
+  for (const cand of pool) {
+    let minDist = 180;
+    for (const u of usedColors) {
+      const d = hueDistanceDeg(cand, u);
+      if (d < minDist) minDist = d;
+    }
+    // Slight tie-breaker preferring strong contrast against the immediately preceding neighbor
+    const neighborDist = hueDistanceDeg(cand, lastColor);
+    const score = minDist + neighborDist * 0.15;
+    if (score > bestScore) {
+      bestScore = score;
+      bestColor = cand;
+    }
+  }
+  return bestColor;
 }
 
 export function cycleFragmentColor(currentColor: string): string {
@@ -275,6 +328,107 @@ export function clearVectorFlushModes(
   return next;
 }
 
+/** Stable key identifying a directed junction from `leftUid` -> `rightUid`. */
+export function makeJunctionPairKey(leftUid: string, rightUid: string): string {
+  return `${leftUid}->${rightUid}`;
+}
+
+/**
+ * Resolves the positional `junctionOverlapModes` array for `cloneGibsonAssembly`
+ * and `GibsonAssemblyDiagram` from a UID-pair map so reordering, adding, or
+ * deleting fragments preserves modes for unchanged adjacent pairs and never
+ * silently leaks stale modes onto newly formed junctions.
+ */
+export function resolveJunctionModesFromMap(
+  parts: readonly { uid: string }[],
+  outputTopology: "circular" | "linear",
+  modeMap: Readonly<Record<string, GibsonJunctionOverlapMode>>,
+): GibsonJunctionOverlapMode[] {
+  const n = parts.length;
+  const junctionCount = outputTopology === "circular" ? n : Math.max(0, n - 1);
+  if (n < 2 || junctionCount === 0) return [];
+  return Array.from({ length: junctionCount }, (_, j) => {
+    const left = parts[j];
+    const right = parts[(j + 1) % n];
+    return modeMap[makeJunctionPairKey(left.uid, right.uid)] ?? "split";
+  });
+}
+
+/**
+ * Toggles the primer at `junctionIndex` in a UID-pair mode map.
+ */
+export function toggleJunctionPrimerInMap(
+  parts: readonly { uid: string }[],
+  outputTopology: "circular" | "linear",
+  modeMap: Readonly<Record<string, GibsonJunctionOverlapMode>>,
+  junctionIndex: number,
+  side: "left" | "right",
+): Record<string, GibsonJunctionOverlapMode> {
+  const n = parts.length;
+  const junctionCount = outputTopology === "circular" ? n : Math.max(0, n - 1);
+  if (n < 2 || junctionIndex < 0 || junctionIndex >= junctionCount) {
+    return { ...modeMap };
+  }
+  const left = parts[junctionIndex];
+  const right = parts[(junctionIndex + 1) % n];
+  const key = makeJunctionPairKey(left.uid, right.uid);
+  const current = modeMap[key] ?? "split";
+  const nextMode = toggleJunctionPrimer(current, side);
+  const next = { ...modeMap };
+  if (nextMode === "split") {
+    delete next[key];
+  } else {
+    next[key] = nextMode;
+  }
+  return next;
+}
+
+/**
+ * Sets or clears flush modes on the junctions adjacent to `vectorIndex` inside a UID-pair map.
+ */
+export function setVectorFlushInMap(
+  parts: readonly { uid: string }[],
+  vectorIndex: number,
+  outputTopology: "circular" | "linear",
+  modeMap: Readonly<Record<string, GibsonJunctionOverlapMode>>,
+  flush: boolean,
+): Record<string, GibsonJunctionOverlapMode> {
+  const n = parts.length;
+  const junctionCount = outputTopology === "circular" ? n : Math.max(0, n - 1);
+  if (n < 2 || vectorIndex < 0 || vectorIndex >= n || junctionCount === 0) {
+    return { ...modeMap };
+  }
+  const next = { ...modeMap };
+
+  // Right boundary: vectorIndex -> (vectorIndex + 1) % n
+  if (vectorIndex < junctionCount) {
+    const rightKey = makeJunctionPairKey(
+      parts[vectorIndex].uid,
+      parts[(vectorIndex + 1) % n].uid,
+    );
+    if (flush) next[rightKey] = "right";
+    else delete next[rightKey];
+  }
+
+  // Left boundary: leftNeighbor -> vectorIndex
+  const leftJunctionIdx =
+    vectorIndex > 0
+      ? vectorIndex - 1
+      : outputTopology === "circular"
+        ? n - 1
+        : -1;
+  if (leftJunctionIdx >= 0 && leftJunctionIdx < junctionCount) {
+    const leftKey = makeJunctionPairKey(
+      parts[leftJunctionIdx].uid,
+      parts[vectorIndex].uid,
+    );
+    if (flush) next[leftKey] = "left";
+    else delete next[leftKey];
+  }
+
+  return next;
+}
+
 /**
  * Compute per-junction overlap modes that make a designated vector fragment's
  * forward and reverse primers flush (tail-free), shifting 100% of each adjacent
@@ -392,11 +546,13 @@ export function buildGibsonSchematicLayout<
     ),
   );
 
-  // Reserve balanced flanking space for the two split vector arms (24% each = 48% total)
-  // and give the centered insert(s) the remaining ~52% shared proportionally so tiny inserts
-  // stay clearly centered and readable even inside a 12 kb vector.
-  const armWeight = 24;
-  const middleBudget = 52;
+  // Scale outer vector arm share down smoothly as more inserts are added so
+  // multi-insert assemblies (e.g., 3-6 inserts) give generous space to inserts.
+  const armWeight = Math.max(
+    11,
+    Math.round(24 / Math.sqrt(Math.max(1, middleIndices.length))),
+  );
+  const middleBudget = 100 - armWeight * 2;
 
   const slots: GibsonSchematicSlot<T>[] = [
     {
@@ -440,4 +596,327 @@ export function buildGibsonSchematicLayout<
   // Junctions ordered left-to-right matching [anchor(L) -> middle[0] -> ... -> anchor(R)]
   const junctionOrder = Array.from({ length: n }, (_, step) => (anchorIdx + step) % n);
   return { slots, junctionOrder };
+}
+
+/**
+ * Extracts the oriented 5'->3' DNA sequence for a resolved `CloningPart`.
+ */
+export function extractCloningPartSequence(part: CloningPart): string {
+  const seq = part.construct.sequence;
+  if (!seq) return "";
+  let raw: string;
+  if (part.start !== undefined && part.end !== undefined) {
+    if (part.construct.topology === "circular") {
+      raw = sliceCircular(seq, part.start, part.end);
+    } else {
+      raw = seq.slice(
+        Math.max(0, part.start),
+        Math.min(seq.length, part.end),
+      );
+    }
+  } else {
+    raw = seq;
+  }
+  const oriented = part.reverseComplement ? reverseComplement(raw, false) : raw;
+  return oriented.toUpperCase();
+}
+
+export interface JunctionBaseAlignment {
+  /** Number of DNA columns rendered to the left of the junction boundary */
+  leftCols: number;
+  /** Number of DNA columns rendered to the right of the junction boundary */
+  rightCols: number;
+  /** Assembled top strand (5'->3') on left side of junction */
+  dnaLeftTop: string;
+  /** Assembled top strand (5'->3') on right side of junction */
+  dnaRightTop: string;
+  /** Assembled bottom strand (3'<-5' left-to-right) on left side of junction */
+  dnaLeftBot: string;
+  /** Assembled bottom strand (3'<-5' left-to-right) on right side of junction */
+  dnaRightBot: string;
+  /** Right fragment Forward primer 5' overhang tail (5'->3', aligns on left of junction) */
+  fwdTailSeq: string;
+  /** Right fragment Forward primer 3' annealing region (5'->3', aligns on right of junction) */
+  fwdAnnealSeq: string;
+  /** Leading spaces before fwdTailSeq so column `leftCols` lands on the junction */
+  fwdLeftPad: number;
+  /** Left fragment Reverse primer 3' annealing region reversed for 3'<-5' display (aligns on left of junction) */
+  revAnnealDisplay: string;
+  /** Left fragment Reverse primer 5' overhang tail reversed for 3'<-5' display (aligns on right of junction) */
+  revTailDisplay: string;
+  /** Leading spaces before revAnnealDisplay so column `leftCols` lands on the junction */
+  revLeftPad: number;
+}
+
+/**
+ * Computes exact column-aligned paired DNA & Fwd/Rev primer base strings centered
+ * around a Gibson junction (`leftFrag | rightFrag`) for the "View bases" mode.
+ *
+ * - Top primer row (Right Frag Fwd, 5'->3'): `fwdTailSeq | fwdAnnealSeq ▶`
+ * - Top DNA strand (5'->3'):                 `dnaLeftTop | dnaRightTop`
+ * - Bottom DNA strand (3'<-5'):              `dnaLeftBot | dnaRightBot`
+ * - Bottom primer row (Left Frag Rev, 3'<-5'): `◀ revAnnealDisplay | revTailDisplay`
+ */
+export function buildJunctionBaseAlignment(
+  leftSeq: string,
+  rightSeq: string,
+  leftRevPrimer?: Pick<Primer, "sequence" | "tailLength">,
+  rightFwdPrimer?: Pick<Primer, "sequence" | "tailLength">,
+  flankPad = 4,
+): JunctionBaseAlignment {
+  const cleanLeft = leftSeq.toUpperCase();
+  const cleanRight = rightSeq.toUpperCase();
+
+  const fwdFull = (rightFwdPrimer?.sequence ?? "").toUpperCase();
+  const fwdTailLen = Math.max(
+    0,
+    Math.min(fwdFull.length, rightFwdPrimer?.tailLength ?? 0),
+  );
+  const fwdTailSeq = fwdFull.slice(0, fwdTailLen);
+  const fwdAnnealSeq = fwdFull.slice(fwdTailLen);
+
+  const revFull = (leftRevPrimer?.sequence ?? "").toUpperCase();
+  const revTailLen = Math.max(
+    0,
+    Math.min(revFull.length, leftRevPrimer?.tailLength ?? 0),
+  );
+  // Reverse primer sequence is stored 5'->3'; reverse it for 3'<-5' left-to-right display
+  // so every base aligns column-for-column with the bottom complement strand.
+  const revTailDisplay = revFull.slice(0, revTailLen).split("").reverse().join("");
+  const revAnnealDisplay = revFull.slice(revTailLen).split("").reverse().join("");
+
+  const desiredLeft = Math.max(fwdTailSeq.length, revAnnealDisplay.length) + flankPad;
+  const desiredRight = Math.max(fwdAnnealSeq.length, revTailDisplay.length) + flankPad;
+
+  const leftCols = Math.min(cleanLeft.length, Math.max(1, desiredLeft));
+  const rightCols = Math.min(cleanRight.length, Math.max(1, desiredRight));
+
+  const dnaLeftTop = cleanLeft.slice(-leftCols);
+  const dnaRightTop = cleanRight.slice(0, rightCols);
+  const dnaLeftBot = complement(dnaLeftTop, false).toUpperCase();
+  const dnaRightBot = complement(dnaRightTop, false).toUpperCase();
+
+  return {
+    leftCols,
+    rightCols,
+    dnaLeftTop,
+    dnaRightTop,
+    dnaLeftBot,
+    dnaRightBot,
+    fwdTailSeq,
+    fwdAnnealSeq,
+    fwdLeftPad: Math.max(0, leftCols - fwdTailSeq.length),
+    revAnnealDisplay,
+    revTailDisplay,
+    revLeftPad: Math.max(0, leftCols - revAnnealDisplay.length),
+  };
+}
+
+export interface ConstructBaseSegment {
+  leadingTop: string;
+  leadingBot: string;
+  trailingTop: string;
+  trailingBot: string;
+  hiddenBp: number;
+}
+
+export interface SlotBaseBudget {
+  maxFullBp: number;
+  edgeWindow: number;
+}
+
+/**
+ * Computes how many base columns fit inside each schematic slot for a given
+ * container pixel width so the View bases strip fills the full width cleanly
+ * while keeping junction-adjacent bases visible and showing a hidden-bp pill
+ * in the middle of long fragments.
+ */
+export function computeSlotBaseBudget(
+  slotWidthPx: number,
+  arm: "full" | "left-arm" | "right-arm",
+  charPx = 8.4,
+): SlotBaseBudget {
+  const safePx = Math.max(120, slotWidthPx);
+  const maxFullBp = Math.max(10, Math.floor((safePx - 16) / charPx));
+  if (arm === "full") {
+    // Reserve ~88px for the compact jagged hidden-bp badge + flex gaps between the two junction ends
+    const edgeWindow = Math.max(6, Math.floor((safePx - 88) / (2 * charPx)));
+    return { maxFullBp, edgeWindow };
+  }
+  // Reserve ~94px for the compact jagged hidden-bp badge + flex gap on the outer edge
+  const edgeWindow = Math.max(8, Math.floor((safePx - 94) / charPx));
+  return { maxFullBp, edgeWindow };
+}
+
+function estimateJaggedBadgePx(
+  lengthBp: number,
+  arm: "full" | "left-arm" | "right-arm",
+): number {
+  const labelChars = `${Math.max(0, lengthBp).toLocaleString()} bp`.length;
+  // 10px mono chars (~6.2px) + 14px SVG zigzag caps + 12px horizontal padding + flex gap(s)
+  return Math.ceil(labelChars * 6.2 + 28 + (arm === "full" ? 12 : 6));
+}
+
+/**
+ * Jointly allocates base columns across every slot in the View bases strip so
+ * the DNA fills the full container width edge-to-edge without side voids,
+ * naturally giving multi-insert assemblies balanced, generous junction flanks
+ * (2 ends per insert vs. 1 end per flanking vector arm) and letting short
+ * fragments render completely without a truncation badge when they fit.
+ */
+export function computeStripBaseBudgets(
+  slots: readonly { lengthBp: number; arm: "full" | "left-arm" | "right-arm" }[],
+  usablePx: number,
+  charPx = 7.4,
+): SlotBaseBudget[] {
+  if (slots.length === 0) return [];
+  const safeCharPx = Math.max(4, charPx);
+  const safeUsablePx = Math.max(320, usablePx);
+  const badgeWidths = slots.map((s) => estimateJaggedBadgePx(s.lengthBp, s.arm));
+  const fitsFull = slots.map(() => false);
+
+  // Promote short "full" slots that can render completely without a badge
+  for (let pass = 0; pass < 3; pass++) {
+    let fixedCols = 0;
+    let badgePxSum = 0;
+    let truncEnds = 0;
+    for (let i = 0; i < slots.length; i++) {
+      if (fitsFull[i]) {
+        fixedCols += slots[i].lengthBp;
+      } else {
+        badgePxSum += badgeWidths[i];
+        truncEnds += slots[i].arm === "full" ? 2 : 1;
+      }
+    }
+    if (truncEnds === 0) break;
+    const remPx = safeUsablePx - fixedCols * safeCharPx - badgePxSum;
+    const perEnd = Math.max(5, Math.floor(remPx / (safeCharPx * truncEnds)));
+    let promoted = false;
+    for (let i = 0; i < slots.length; i++) {
+      if (fitsFull[i] || slots[i].arm !== "full") continue;
+      const fullThreshold = perEnd * 2 + Math.floor(badgeWidths[i] / safeCharPx);
+      if (slots[i].lengthBp <= fullThreshold) {
+        fitsFull[i] = true;
+        promoted = true;
+      }
+    }
+    if (!promoted) break;
+  }
+
+  let fixedCols = 0;
+  let badgePxSum = 0;
+  let truncEnds = 0;
+  for (let i = 0; i < slots.length; i++) {
+    if (fitsFull[i]) {
+      fixedCols += slots[i].lengthBp;
+    } else {
+      badgePxSum += badgeWidths[i];
+      truncEnds += slots[i].arm === "full" ? 2 : 1;
+    }
+  }
+
+  const remainingCols =
+    truncEnds > 0
+      ? Math.max(
+          truncEnds * 5,
+          Math.floor((safeUsablePx - fixedCols * safeCharPx - badgePxSum) / safeCharPx),
+        )
+      : 0;
+  const basePerEnd =
+    truncEnds > 0 ? Math.max(5, Math.floor(remainingCols / truncEnds)) : 10;
+  let extraCols = Math.max(0, remainingCols - basePerEnd * truncEnds);
+
+  const edgeWindows = slots.map((s, i) => (fitsFull[i] ? s.lengthBp : basePerEnd));
+
+  // Distribute leftover columns to middle ("full") inserts first so they get maximum space
+  for (let i = 0; i < slots.length && extraCols >= 2; i++) {
+    if (!fitsFull[i] && slots[i].arm === "full") {
+      edgeWindows[i] += 1;
+      extraCols -= 2;
+    }
+  }
+  // Then distribute any remaining pair symmetrically to outer vector arms
+  const leftArmIdx = slots.findIndex((s, i) => !fitsFull[i] && s.arm === "left-arm");
+  const rightArmIdx = slots.findIndex((s, i) => !fitsFull[i] && s.arm === "right-arm");
+  if (leftArmIdx >= 0 && rightArmIdx >= 0 && extraCols >= 2) {
+    edgeWindows[leftArmIdx] += 1;
+    edgeWindows[rightArmIdx] += 1;
+  }
+
+  return slots.map((s, i) => ({
+    maxFullBp: fitsFull[i] ? Math.max(10, s.lengthBp) : edgeWindows[i] * 2,
+    edgeWindow: edgeWindows[i],
+  }));
+}
+
+/**
+ * Slices a fragment's paired bases for the top construct base strip.
+ * Keeps long backbones/inserts filling their available slot width around the
+ * junctions while reporting exact `hiddenBp` for the centered truncation badge.
+ */
+export function buildConstructBaseSegment(
+  sequence: string,
+  arm: "full" | "left-arm" | "right-arm",
+  expanded: boolean,
+  maxFullBp = 32,
+  edgeWindow = 14,
+): ConstructBaseSegment {
+  const clean = sequence.toUpperCase();
+  const len = clean.length;
+  if (len === 0) {
+    return {
+      leadingTop: "",
+      leadingBot: "",
+      trailingTop: "",
+      trailingBot: "",
+      hiddenBp: 0,
+    };
+  }
+
+  if (arm === "left-arm") {
+    // Left arm of a circular split vector: show the 3' end approaching the first insert
+    const showLen = expanded ? Math.ceil(len / 2) : Math.min(len, edgeWindow);
+    const tail = clean.slice(-showLen);
+    return {
+      leadingTop: "",
+      leadingBot: "",
+      trailingTop: tail,
+      trailingBot: complement(tail, false).toUpperCase(),
+      hiddenBp: Math.max(0, len - showLen),
+    };
+  }
+
+  if (arm === "right-arm") {
+    // Right arm of a circular split vector: show the 5' start leaving the last insert
+    const showLen = expanded ? Math.floor(len / 2) : Math.min(len, edgeWindow);
+    const head = clean.slice(0, showLen);
+    return {
+      leadingTop: head,
+      leadingBot: complement(head, false).toUpperCase(),
+      trailingTop: "",
+      trailingBot: "",
+      hiddenBp: Math.max(0, len - showLen),
+    };
+  }
+
+  // Full middle or linear fragment
+  if (expanded || len <= maxFullBp) {
+    return {
+      leadingTop: clean,
+      leadingBot: complement(clean, false).toUpperCase(),
+      trailingTop: "",
+      trailingBot: "",
+      hiddenBp: 0,
+    };
+  }
+
+  const head = clean.slice(0, edgeWindow);
+  const tail = clean.slice(-edgeWindow);
+  return {
+    leadingTop: head,
+    leadingBot: complement(head, false).toUpperCase(),
+    trailingTop: tail,
+    trailingBot: complement(tail, false).toUpperCase(),
+    hiddenBp: Math.max(0, len - edgeWindow * 2),
+  };
 }
