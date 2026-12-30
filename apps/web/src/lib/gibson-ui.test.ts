@@ -154,11 +154,24 @@ describe("Gibson UI helpers & per-junction primer overlap modes", () => {
     expect(vecFwd.tailLength ?? 0).toBe(0);
     expect(vecRev.tailLength ?? 0).toBe(0);
 
-    // Primers 2 & 3 belong to part 1 (Insert): both must carry the full 24 bp overlap tail!
+    // Primers 2 & 3 belong to part 1 (Insert): both must carry the full 24 bp overlap tail in wizard output
     const insFwd = result.primers[2];
     const insRev = result.primers[3];
     expect(insFwd.tailLength).toBe(24);
     expect(insRev.tailLength).toBe(24);
+
+    // On the assembled product construct itself, those Gibson primers lie completely flat across the junctions
+    const prodInsFwd = result.construct.primers.find((p) => p.name === insFwd.name);
+    const prodInsRev = result.construct.primers.find((p) => p.name === insRev.name);
+    expect(prodInsFwd?.tailLength).toBe(0);
+    expect(prodInsRev?.tailLength).toBe(0);
+    // Internal junction: insFwd extends 24 bp into the preceding vector
+    expect(
+      result.construct.sequence.slice(prodInsFwd!.start, prodInsFwd!.end),
+    ).toBe(insFwd.sequence);
+    // Origin-wrapping circular junction: insRev wraps past construct end into index 0..24
+    expect(prodInsRev!.start).toBeGreaterThan(prodInsRev!.end);
+    expect(prodInsRev!.end).toBe(24);
   });
 
   it("picks maximally distinct complementary/triadic fragment colors", () => {

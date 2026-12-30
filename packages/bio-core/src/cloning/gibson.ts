@@ -182,6 +182,74 @@ export interface ExtendedGibsonOptions extends GibsonOptions {
   primerCache?: Map<string, GibsonPrimerCacheEntry>;
 }
 
+function sliceAssembledSpan(seq: string, start: number, end: number): string {
+  if (start <= end) return seq.slice(start, end);
+  return seq.slice(start) + seq.slice(0, end);
+}
+
+/**
+ * Projects a pre-assembly Gibson primer (whose 5' overlap tail is unbound on its parent
+ * PCR template) onto the finished assembled product, where the 5' tail is covalently
+ * joined and fully base-paired across the junction.
+ */
+function projectGibsonPrimerOntoProduct(
+  primer: Primer,
+  assembledSeq: string,
+  outputTopology: "circular" | "linear",
+): Primer {
+  const tailLen = primer.tailLength ?? 0;
+  const totalLen = assembledSeq.length;
+  if (tailLen <= 0 || totalLen === 0 || primer.sequence.length > totalLen) {
+    return primer;
+  }
+
+  let prodStart = primer.start;
+  let prodEnd = primer.end;
+
+  if (primer.strand === 1) {
+    const rawStart = primer.start - tailLen;
+    if (rawStart < 0) {
+      if (outputTopology !== "circular") return primer;
+      prodStart = ((rawStart % totalLen) + totalLen) % totalLen;
+    } else {
+      prodStart = rawStart;
+    }
+  } else {
+    const rawEnd = primer.end + tailLen;
+    if (rawEnd > totalLen) {
+      if (outputTopology !== "circular") return primer;
+      prodEnd = rawEnd % totalLen;
+    } else {
+      prodEnd = rawEnd;
+    }
+  }
+
+  const targetSlice = sliceAssembledSpan(assembledSeq, prodStart, prodEnd).toUpperCase();
+  const expectedTopStrand =
+    primer.strand === 1
+      ? primer.sequence.toUpperCase()
+      : reverseComplement(primer.sequence, false).toUpperCase();
+
+  if (targetSlice !== expectedTopStrand) {
+    return primer;
+  }
+
+  const templateTmNote =
+    primer.tm !== undefined ? `; template annealing Tm ${primer.tm.toFixed(1)}°C` : "";
+  const updatedNotes = primer.notes
+    ? primer.notes.replace(/\)$/, `${templateTmNote})`)
+    : `Gibson primer (${tailLen} bp 5' overlap tail${templateTmNote})`;
+
+  return {
+    ...primer,
+    start: prodStart,
+    end: prodEnd,
+    tailLength: 0,
+    tm: primer.tmFull ?? primer.tm,
+    notes: updatedNotes,
+  };
+}
+
 /**
  * Simulate Gibson / NEBuilder HiFi seamless multi-fragment assembly (2-12+ fragments)
  * and auto-design tailed PCR primers with overlap Tm and secondary-structure QC.
@@ -580,6 +648,10 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
 
   const mergedHistory = mergeHistories(parentConstructs, historyNode);
 
+  const productPrimers = designedPrimers.map((p) =>
+    projectGibsonPrimerOntoProduct(p, assembledSeq, outputTopology),
+  );
+
   const product = buildAssembledConstruct({
     id: productId,
     name: productName,
@@ -587,7 +659,7 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
     topology: outputTopology,
     sequence: assembledSeq,
     features: remappedFeatures,
-    primers: [...remappedPrimers, ...designedPrimers],
+    primers: [...remappedPrimers, ...productPrimers],
     history: mergedHistory,
     tags: ["gibson-assembly", outputTopology],
     methylation: parts[0].construct.metadata.methylation,
