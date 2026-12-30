@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
 import { useModalFocusTrap } from "./useModalFocusTrap";
 
@@ -52,7 +53,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     !requireTypedPhrase ||
     typed.trim().toUpperCase() === requireTypedPhrase.trim().toUpperCase();
 
-  return (
+  const modalNode = (
     <div
       className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs cg-backdrop-in"
       onMouseDown={(e) => {
@@ -198,4 +199,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(modalNode, document.body)
+    : modalNode;
 };

@@ -1,10 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildDiskSavePath,
   buildVaultTreeFromFlatEntries,
+  collectFolderRelPaths,
+  computeDuplicateRelPath,
   countConstructFilesInTree,
   filterDiskVaultTree,
   inferDiskVaultFormat,
   isSupportedDiskVaultFile,
+  remapRelPathAfterRename,
 } from "./disk-vault";
 
 describe("disk-vault helpers", () => {
@@ -65,5 +69,58 @@ describe("disk-vault helpers", () => {
     expect(inferDiskVaultFormat("vec.ape")).toBe("ape");
     expect(inferDiskVaultFormat("build.pstash.json")).toBe("pstash");
     expect(inferDiskVaultFormat("amplicon.fasta")).toBe("fasta");
+  });
+
+  it("builds sanitized save paths, collision-free duplicates, and remaps paths on folder/file rename", () => {
+    expect(buildDiskSavePath("Project_A/Gibson", "pT1NX_final", "pstash")).toBe(
+      "Project_A/Gibson/pT1NX_final.pstash.json",
+    );
+    expect(buildDiskSavePath("Vectors", "pET28a.dna", "dna")).toBe(
+      "Vectors/pET28a.dna",
+    );
+    expect(buildDiskSavePath("", "My/Bad:Name*", "gb")).toBe(
+      "My_Bad_Name_.gb",
+    );
+
+    const existing = new Set([
+      "Vectors/pET28a.dna",
+      "Vectors/pET28a_copy.dna",
+      "Gibson/build.pstash.json",
+    ]);
+    expect(computeDuplicateRelPath("Vectors/pET28a.dna", existing)).toBe(
+      "Vectors/pET28a_copy_2.dna",
+    );
+    expect(computeDuplicateRelPath("Gibson/build.pstash.json", existing)).toBe(
+      "Gibson/build_copy.pstash.json",
+    );
+
+    // Remapping when renaming a project subfolder
+    expect(
+      remapRelPathAfterRename(
+        "Project_A/Gibson/final.dna",
+        "Project_A",
+        "Project_2026",
+        "directory",
+      ),
+    ).toBe("Project_2026/Gibson/final.dna");
+    // Unrelated prefix must NOT be mangled
+    expect(
+      remapRelPathAfterRename(
+        "Project_AB/other.dna",
+        "Project_A",
+        "Project_2026",
+        "directory",
+      ),
+    ).toBe("Project_AB/other.dna");
+
+    const tree = buildVaultTreeFromFlatEntries([
+      { relPath: "Project_A/Gibson/a.dna", isDir: false },
+      { relPath: "Vectors/b.gb", isDir: false },
+    ]);
+    expect(collectFolderRelPaths(tree)).toEqual([
+      "Project_A",
+      "Project_A/Gibson",
+      "Vectors",
+    ]);
   });
 });

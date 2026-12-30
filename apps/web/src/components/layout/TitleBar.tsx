@@ -14,6 +14,7 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  FolderOpen,
   GitMerge,
   HelpCircle,
   Keyboard,
@@ -57,6 +58,7 @@ import { useStrictOffline } from "../../lib/offline";
 import { dispatchStudioHandoff } from "../../lib/osi-handoff";
 import { formatPlatformLabel, openReleaseDownload } from "../../lib/update-checker";
 import { OsiMobileTitleBar } from "./OsiMobileTitleBar";
+import { SaveToFolderModal } from "../vault/SaveToFolderModal";
 import {
   EXPORT_ITEMS,
   LinearDnaIcon,
@@ -133,6 +135,7 @@ export const TitleBar: React.FC = () => {
   const [studiosMenuOpen, setStudiosMenuOpen] = useState(false);
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
+  const [saveToFolderOpen, setSaveToFolderOpen] = useState(false);
   const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -822,36 +825,51 @@ export const TitleBar: React.FC = () => {
 
       {/* Right Controls */}
       <div className="flex items-center gap-1 shrink-0" data-no-drag>
-        {/* Explicit Save / Revert buttons for disk-backed constructs with unsaved edits */}
+        {/* Explicit Save / Revert buttons for disk-backed constructs, or Save to Folder for new assemblies */}
         {activeConstruct &&
           diskVaultMode &&
-          diskSourcesByConstructId[activeConstruct.id] &&
-          diskUnsavedIds.includes(activeConstruct.id) && (
-            <div className="flex items-center gap-1 mr-1">
-              <button
-                type="button"
-                onClick={() => void saveConstructToDiskVault(activeConstruct.id)}
-                title={`Save ${activeConstruct.name} back to disk (${formatShortcut("S", { mod: true })})`}
-                className="h-7 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Save</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void revertConstructFromDisk(activeConstruct.id)}
-                title={`Discard edits and reload ${activeConstruct.name} from disk`}
-                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
-                  isDark
-                    ? "border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
-                    : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Revert</span>
-              </button>
-            </div>
-          )}
+          (diskSourcesByConstructId[activeConstruct.id] ? (
+            diskUnsavedIds.includes(activeConstruct.id) && (
+              <div className="flex items-center gap-1 mr-1">
+                <button
+                  type="button"
+                  onClick={() => void saveConstructToDiskVault(activeConstruct.id)}
+                  title={`Save ${activeConstruct.name} back to disk (${formatShortcut("S", { mod: true })})`}
+                  className="h-7 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void revertConstructFromDisk(activeConstruct.id)}
+                  title={`Discard edits and reload ${activeConstruct.name} from disk`}
+                  className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                    isDark
+                      ? "border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                      : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">Revert</span>
+                </button>
+              </div>
+            )
+          ) : (
+            <button
+              type="button"
+              onClick={() => setSaveToFolderOpen(true)}
+              title={`Save ${activeConstruct.name} into your connected disk folder`}
+              className={`h-7 px-2 mr-1 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                isDark
+                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+              }`}
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span className="hidden lg:inline">Save to Folder</span>
+            </button>
+          ))}
 
         {/* Undo / Redo */}
         <div className="flex items-center gap-0.5 mr-0.5">
@@ -1692,6 +1710,13 @@ export const TitleBar: React.FC = () => {
         isDark={isDark}
         ariaLabel="Construct tab actions"
         onClose={() => setTabContextMenu(null)}
+      />
+
+      <SaveToFolderModal
+        isOpen={saveToFolderOpen}
+        construct={activeConstruct}
+        isDark={isDark}
+        onClose={() => setSaveToFolderOpen(false)}
       />
     </header>
   );

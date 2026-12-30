@@ -22,6 +22,8 @@ export interface DiskVaultEntry {
   children?: DiskVaultEntry[];
 }
 
+export type DiskSaveFormat = "pstash" | "dna" | "gb" | "ape" | "fasta";
+
 export interface DiskVaultAdapter {
   readonly mode: "browser" | "tauri";
   readonly rootName: string;
@@ -30,6 +32,13 @@ export interface DiskVaultAdapter {
   scanTree: () => Promise<DiskVaultEntry[]>;
   readFile: (relPath: string) => Promise<Uint8Array>;
   writeFile: (relPath: string, payload: string | Uint8Array) => Promise<void>;
+  mkdir: (relDirPath: string) => Promise<void>;
+  deleteEntry: (relPath: string, recursive?: boolean) => Promise<void>;
+  renameEntry: (
+    oldRelPath: string,
+    newRelPath: string,
+    kind: "file" | "directory",
+  ) => Promise<void>;
 }
 
 const SKIP_DIR_NAMES = new Set([
@@ -87,6 +96,148 @@ export function normalizeVaultRelPath(raw: string): string {
     .replace(/^\/+/, "")
     .replace(/\/+/g, "/")
     .replace(/\/$/, "");
+}
+
+export function sanitizeVaultEntryName(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[/\\:*?"<>|]+/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+}
+
+const SAVE_FORMAT_EXT: Record<DiskSaveFormat, string> = {
+  pstash: ".pstash.json",
+  dna: ".dna",
+  gb: ".gb",
+  ape: ".ape",
+  fasta: ".fa",
+};
+
+/**
+ * Builds a clean relative vault path for saving a construct into a target folder.
+ */
+export function buildDiskSavePath(
+  folderRelPath: string,
+  rawBaseName: string,
+  format: DiskSaveFormat,
+): string {
+  const ext = SAVE_FORMAT_EXT[format];
+  let cleanName = sanitizeVaultEntryName(rawBaseName) || "Untitled_Construct";
+  const lower = cleanName.toLowerCase();
+  // Strip any matching trailing extension to avoid double suffixes like .dna.dna
+  const stripCandidates = [
+    ".pstash.json",
+    ".dna",
+    ".rna",
+    ".prot",
+    ".gbk",
+    ".gbff",
+    ".gb",
+    ".ape",
+    ".fasta",
+    ".fa",
+  ];
+  for (const cand of stripCandidates) {
+    if (lower.endsWith(cand) && cleanName.length > cand.length) {
+      cleanName = cleanName.slice(0, -cand.length);
+      break;
+    }
+  }
+  const fileName = `${cleanName}${ext}`;
+  const normDir = normalizeVaultRelPath(folderRelPath);
+  return normDir ? `${normDir}/${fileName}` : fileName;
+}
+
+/**
+ * Computes a collision-free duplicate path beside `relPath` (preserving `.pstash.json` or `.dna`).
+ */
+export function computeDuplicateRelPath(
+  relPath: string,
+  existingRelPaths: ReadonlySet<string>,
+): string {
+  const norm = normalizeVaultRelPath(relPath);
+  const slashIdx = norm.lastIndexOf("/");
+  const dir = slashIdx >= 0 ? norm.slice(0, slashIdx) : "";
+  const fileName = slashIdx >= 0 ? norm.slice(slashIdx + 1) : norm;
+
+  const lower = fileName.toLowerCase();
+  let stem = fileName;
+  let ext = "";
+  if (lower.endsWith(".pstash.json")) {
+    stem = fileName.slice(0, -".pstash.json".length);
+    ext = ".pstash.json";
+  } else {
+    const dot = fileName.lastIndexOf(".");
+    if (dot > 0) {
+      stem = fileName.slice(0, dot);
+      ext = fileName.slice(dot);
+    }
+  }
+
+  const lowerExisting = new Set(Array.from(existingRelPaths, (p) => p.toLowerCase()));
+  for (let n = 1; n <= 999; n++) {
+    const suffix = n === 1 ? "_copy" : `_copy_${n}`;
+    const candidate = dir ? `${dir}/${stem}${suffix}${ext}` : `${stem}${suffix}${ext}`;
+    if (!lowerExisting.has(candidate.toLowerCase())) {
+      return candidate;
+    }
+  }
+  return dir ? `${dir}/${stem}_copy_${Date.now()}${ext}` : `${stem}_copy_${Date.now()}${ext}`;
+}
+
+/**
+ * Remaps a construct's stored `relPath` when a file or parent directory is renamed.
+ */
+export function remapRelPathAfterRename(
+  path: string,
+  oldRelPath: string,
+  newRelPath: string,
+  kind: "file" | "directory",
+): string {
+  const normPath = normalizeVaultRelPath(path);
+  const normOld = normalizeVaultRelPath(oldRelPath);
+  const normNew = normalizeVaultRelPath(newRelPath);
+  if (normPath === normOld) return normNew;
+  if (kind === "directory" && normPath.startsWith(`${normOld}/`)) {
+    return `${normNew}/${normPath.slice(normOld.length + 1)}`;
+  }
+  return path;
+}
+
+/**
+ * Returns every folder relative path in a tree (sorted cleanly for folder dropdown pickers).
+ */
+export function collectFolderRelPaths(entries: readonly DiskVaultEntry[]): string[] {
+  const out: string[] = [];
+  const walk = (nodes: readonly DiskVaultEntry[]) => {
+    for (const node of nodes) {
+      if (node.kind === "directory") {
+        out.push(node.relPath);
+        if (node.children) walk(node.children);
+      }
+    }
+  };
+  walk(entries);
+  return out;
+}
+
+/**
+ * Collects all file relative paths inside a tree.
+ */
+export function collectFileRelPaths(entries: readonly DiskVaultEntry[]): Set<string> {
+  const out = new Set<string>();
+  const walk = (nodes: readonly DiskVaultEntry[]) => {
+    for (const node of nodes) {
+      if (node.kind === "file") {
+        out.add(node.relPath);
+      } else if (node.children) {
+        walk(node.children);
+      }
+    }
+  };
+  walk(entries);
+  return out;
 }
 
 /**
@@ -257,6 +408,7 @@ export interface BrowserDirectoryHandleLike {
     name: string,
     options?: { create?: boolean },
   ) => Promise<BrowserFileHandleLike>;
+  removeEntry: (name: string, options?: { recursive?: boolean }) => Promise<void>;
   queryPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
   requestPermission?: (desc?: { mode?: "read" | "readwrite" }) => Promise<PermissionState>;
 }
@@ -265,6 +417,7 @@ interface BrowserFileHandleLike {
   readonly kind: "file";
   readonly name: string;
   getFile: () => Promise<File>;
+  move?: (destDir: BrowserDirectoryHandleLike, newName: string) => Promise<void>;
   createWritable: () => Promise<{
     write: (data: string | Blob | ArrayBuffer | ArrayBufferView) => Promise<void>;
     close: () => Promise<void>;
@@ -382,6 +535,21 @@ export async function pickBrowserDirectoryHandle(): Promise<BrowserDirectoryHand
   }
 }
 
+async function resolveNestedDirHandle(
+  root: BrowserDirectoryHandleLike,
+  relDirPath: string,
+  create: boolean,
+): Promise<BrowserDirectoryHandleLike> {
+  const norm = normalizeVaultRelPath(relDirPath);
+  if (!norm) return root;
+  const parts = norm.split("/").filter(Boolean);
+  let dir = root;
+  for (const part of parts) {
+    dir = await dir.getDirectoryHandle(part, { create });
+  }
+  return dir;
+}
+
 async function resolveNestedFileHandle(
   root: BrowserDirectoryHandleLike,
   relPath: string,
@@ -392,11 +560,30 @@ async function resolveNestedFileHandle(
   if (parts.length === 0) {
     throw new Error("Invalid empty file path");
   }
-  let dir = root;
-  for (let i = 0; i < parts.length - 1; i++) {
-    dir = await dir.getDirectoryHandle(parts[i], { create });
-  }
+  const dir = await resolveNestedDirHandle(root, parts.slice(0, -1).join("/"), create);
   return dir.getFileHandle(parts[parts.length - 1], { create });
+}
+
+async function copyDirectoryRecursive(
+  src: BrowserDirectoryHandleLike,
+  dest: BrowserDirectoryHandleLike,
+): Promise<void> {
+  for await (const entry of src.values()) {
+    if (entry.kind === "directory") {
+      const subDest = await dest.getDirectoryHandle(entry.name, { create: true });
+      await copyDirectoryRecursive(entry, subDest);
+    } else {
+      const file = await entry.getFile();
+      const buf = new Uint8Array(await file.arrayBuffer());
+      const destFh = await dest.getFileHandle(entry.name, { create: true });
+      const writable = await destFh.createWritable();
+      try {
+        await writable.write(buf);
+      } finally {
+        await writable.close();
+      }
+    }
+  }
 }
 
 export function createBrowserDiskVaultAdapter(
@@ -462,6 +649,76 @@ export function createBrowserDiskVaultAdapter(
         }
       } finally {
         await writable.close();
+      }
+    },
+    mkdir: async (relDirPath: string) => {
+      await resolveNestedDirHandle(rootHandle, relDirPath, true);
+    },
+    deleteEntry: async (relPath: string, recursive = false) => {
+      const norm = normalizeVaultRelPath(relPath);
+      const parts = norm.split("/").filter(Boolean);
+      if (parts.length === 0) {
+        throw new Error("Cannot delete vault root");
+      }
+      const parentDir = await resolveNestedDirHandle(
+        rootHandle,
+        parts.slice(0, -1).join("/"),
+        false,
+      );
+      await parentDir.removeEntry(parts[parts.length - 1], { recursive });
+    },
+    renameEntry: async (
+      oldRelPath: string,
+      newRelPath: string,
+      kind: "file" | "directory",
+    ) => {
+      const normOld = normalizeVaultRelPath(oldRelPath);
+      const normNew = normalizeVaultRelPath(newRelPath);
+      if (!normOld || !normNew || normOld === normNew) return;
+
+      const oldParts = normOld.split("/").filter(Boolean);
+      const newParts = normNew.split("/").filter(Boolean);
+      const oldName = oldParts[oldParts.length - 1];
+      const newName = newParts[newParts.length - 1];
+      const oldParent = await resolveNestedDirHandle(
+        rootHandle,
+        oldParts.slice(0, -1).join("/"),
+        false,
+      );
+      const newParent = await resolveNestedDirHandle(
+        rootHandle,
+        newParts.slice(0, -1).join("/"),
+        true,
+      );
+
+      if (kind === "file") {
+        const oldFh = await oldParent.getFileHandle(oldName, { create: false });
+        if (typeof oldFh.move === "function") {
+          try {
+            await oldFh.move(newParent, newName);
+            return;
+          } catch {
+            // Fall through to copy + delete
+          }
+        }
+        const file = await oldFh.getFile();
+        const buf = new Uint8Array(await file.arrayBuffer());
+        const newFh = await newParent.getFileHandle(newName, { create: true });
+        const writable = await newFh.createWritable();
+        try {
+          await writable.write(buf);
+        } finally {
+          await writable.close();
+        }
+        await oldParent.removeEntry(oldName);
+      } else {
+        if (normNew.startsWith(`${normOld}/`)) {
+          throw new Error("Cannot move a folder inside itself");
+        }
+        const srcDir = await oldParent.getDirectoryHandle(oldName, { create: false });
+        const destDir = await newParent.getDirectoryHandle(newName, { create: true });
+        await copyDirectoryRecursive(srcDir, destDir);
+        await oldParent.removeEntry(oldName, { recursive: true });
       }
     },
   };
@@ -547,6 +804,38 @@ export function createTauriDiskVaultAdapter(
           bytesBase64: bytesToBase64Local(payload),
         });
       }
+    },
+    mkdir: async (relDirPath: string) => {
+      // Create a temporary placeholder or invoke vault_mkdir if exposed
+      const cleanRel = normalizeVaultRelPath(relDirPath);
+      if (!cleanRel) return;
+      try {
+        await invoke("vault_mkdir", { path: toAbsolute(cleanRel) });
+      } catch {
+        // Fallback: create folder implicitly by writing & removing a tiny marker
+        const marker = toAbsolute(`${cleanRel}/.pstash_dir_init`);
+        await invoke("vault_write_file", { path: marker, text: "" });
+        await invoke("vault_delete_file", { path: marker });
+      }
+    },
+    deleteEntry: async (relPath: string) => {
+      await invoke("vault_delete_file", { path: toAbsolute(relPath) });
+    },
+    renameEntry: async (oldRelPath: string, newRelPath: string, kind: "file" | "directory") => {
+      if (kind === "directory") {
+        throw new Error("Renaming folders in Tauri desktop requires vault_rename support.");
+      }
+      const res = await invoke<{ bytesBase64?: string; bytes_base64?: string; text?: string }>(
+        "vault_read_file",
+        { path: toAbsolute(oldRelPath) },
+      );
+      const b64 = res.bytesBase64 ?? res.bytes_base64;
+      if (b64) {
+        await invoke("vault_write_file", { path: toAbsolute(newRelPath), bytesBase64: b64 });
+      } else {
+        await invoke("vault_write_file", { path: toAbsolute(newRelPath), text: res.text ?? "" });
+      }
+      await invoke("vault_delete_file", { path: toAbsolute(oldRelPath) });
     },
   };
 }

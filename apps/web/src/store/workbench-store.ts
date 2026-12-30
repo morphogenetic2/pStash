@@ -90,13 +90,20 @@ import {
 } from "../lib/update-checker";
 import {
   type BrowserDirectoryHandleLike,
+  type DiskSaveFormat,
   type DiskVaultEntry,
+  buildDiskSavePath,
+  collectFileRelPaths,
+  computeDuplicateRelPath,
   countConstructFilesInTree,
   createBrowserDiskVaultAdapter,
   createTauriDiskVaultAdapter,
   ensureBrowserHandlePermission,
   getActiveDiskVaultAdapter,
+  normalizeVaultRelPath,
   pickBrowserDirectoryHandle,
+  remapRelPathAfterRename,
+  sanitizeVaultEntryName,
   saveLastBrowserVaultHandle,
   setActiveDiskVaultAdapter,
 } from "../lib/disk-vault";
@@ -1665,7 +1672,27 @@ export interface WorkbenchState {
   disconnectDiskVault: () => void;
   openDiskVaultFile: (relPath: string) => Promise<boolean>;
   saveConstructToDiskVault: (constructId?: string) => Promise<boolean>;
+  saveConstructAsToDiskVault: (
+    constructId: string,
+    folderRelPath: string,
+    fileNameBase: string,
+    format: DiskSaveFormat,
+  ) => Promise<boolean>;
   revertConstructFromDisk: (constructId?: string) => Promise<boolean>;
+  createDiskVaultFolder: (
+    parentRelPath: string,
+    folderName: string,
+  ) => Promise<boolean>;
+  renameDiskVaultEntry: (
+    oldRelPath: string,
+    newName: string,
+    kind: "file" | "directory",
+  ) => Promise<boolean>;
+  duplicateDiskVaultFile: (relPath: string) => Promise<boolean>;
+  deleteDiskVaultEntry: (
+    relPath: string,
+    kind: "file" | "directory",
+  ) => Promise<boolean>;
   saveConstructToVault: (
     constructId?: string,
     invoke?: TauriInvokeFn | null,
@@ -4763,6 +4790,230 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().addToast({
         kind: "error",
         title: `Could not revert ${target.name}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  saveConstructAsToDiskVault: async (
+    constructId,
+    folderRelPath,
+    fileNameBase,
+    format,
+  ) => {
+    const state = get();
+    const target = state.constructs.find((c) => c.id === constructId);
+    const adapter = getActiveDiskVaultAdapter();
+    if (!target || !adapter) {
+      get().addToast({
+        kind: "warning",
+        title: "No disk folder connected",
+        description: "Open or reconnect a plasmid folder first.",
+      });
+      return false;
+    }
+
+    const relPath = buildDiskSavePath(folderRelPath, fileNameBase, format);
+    const diskFormat = mapDiskPathToExportFormat(relPath);
+    const source: VaultDiskSource = {
+      path: relPath,
+      format: diskFormat,
+      recordIndex: 0,
+      recordName: target.name,
+    };
+
+    try {
+      const { payload, sidecar } = spliceConstructIntoMultiRecordPayload(
+        null,
+        target,
+        source,
+      );
+      await adapter.writeFile(relPath, payload);
+      if (sidecar) {
+        await adapter.writeFile(sidecar.path, sidecar.text);
+      }
+
+      set((prev) => ({
+        dirtyConstructIds: prev.dirtyConstructIds.filter((d) => d !== target.id),
+        diskUnsavedIds: prev.diskUnsavedIds.filter((d) => d !== target.id),
+        diskSourcesByConstructId: {
+          ...prev.diskSourcesByConstructId,
+          [target.id]: source,
+        },
+      }));
+
+      await get().refreshDiskVaultTree();
+      get().addToast({
+        kind: "success",
+        title: `Saved ${target.name} to folder`,
+        description: relPath,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Failed to save ${target.name}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  createDiskVaultFolder: async (parentRelPath, folderName) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) return false;
+    const cleanName = sanitizeVaultEntryName(folderName);
+    if (!cleanName) {
+      get().addToast({ kind: "warning", title: "Folder name cannot be empty" });
+      return false;
+    }
+    const normParent = normalizeVaultRelPath(parentRelPath);
+    const nextPath = normParent ? `${normParent}/${cleanName}` : cleanName;
+    try {
+      await adapter.mkdir(nextPath);
+      await get().refreshDiskVaultTree();
+      get().addToast({
+        kind: "success",
+        title: `Created folder "${cleanName}"`,
+        description: nextPath,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not create folder "${cleanName}"`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  renameDiskVaultEntry: async (oldRelPath, newName, kind) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) return false;
+    const normOld = normalizeVaultRelPath(oldRelPath);
+    const cleanName = sanitizeVaultEntryName(newName);
+    if (!normOld || !cleanName) return false;
+
+    const slashIdx = normOld.lastIndexOf("/");
+    const parent = slashIdx >= 0 ? normOld.slice(0, slashIdx) : "";
+    const oldFileName = slashIdx >= 0 ? normOld.slice(slashIdx + 1) : normOld;
+
+    // Preserve original extension if user typed a bare stem when renaming a file
+    let finalName = cleanName;
+    if (kind === "file" && !cleanName.includes(".")) {
+      const lowerOld = oldFileName.toLowerCase();
+      if (lowerOld.endsWith(".pstash.json")) {
+        finalName = `${cleanName}.pstash.json`;
+      } else {
+        const dot = oldFileName.lastIndexOf(".");
+        if (dot > 0) {
+          finalName = `${cleanName}${oldFileName.slice(dot)}`;
+        }
+      }
+    }
+
+    const newRelPath = parent ? `${parent}/${finalName}` : finalName;
+    if (newRelPath === normOld) return true;
+
+    try {
+      await adapter.renameEntry(normOld, newRelPath, kind);
+      set((prev) => {
+        const nextSources: Record<string, VaultDiskSource> = {};
+        for (const [cid, src] of Object.entries(prev.diskSourcesByConstructId)) {
+          const remapped = remapRelPathAfterRename(src.path, normOld, newRelPath, kind);
+          nextSources[cid] =
+            remapped !== src.path
+              ? {
+                  ...src,
+                  path: remapped,
+                  format: mapDiskPathToExportFormat(remapped),
+                }
+              : src;
+        }
+        return { diskSourcesByConstructId: nextSources };
+      });
+      await get().refreshDiskVaultTree();
+      get().addToast({
+        kind: "success",
+        title: `Renamed to "${finalName}"`,
+        description: newRelPath,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not rename "${oldFileName}"`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  duplicateDiskVaultFile: async (relPath) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) return false;
+    const norm = normalizeVaultRelPath(relPath);
+    try {
+      const existing = collectFileRelPaths(get().diskVaultTree);
+      const dupPath = computeDuplicateRelPath(norm, existing);
+      const bytes = await adapter.readFile(norm);
+      await adapter.writeFile(dupPath, bytes);
+      await get().refreshDiskVaultTree();
+      get().addToast({
+        kind: "success",
+        title: `Duplicated to ${dupPath.split("/").pop()}`,
+        description: dupPath,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: "Could not duplicate file",
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  deleteDiskVaultEntry: async (relPath, kind) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) return false;
+    const norm = normalizeVaultRelPath(relPath);
+    const label = norm.split("/").pop() || norm;
+    try {
+      await adapter.deleteEntry(norm, kind === "directory");
+      set((prev) => {
+        const nextSources: Record<string, VaultDiskSource> = {};
+        const removedIds = new Set<string>();
+        for (const [cid, src] of Object.entries(prev.diskSourcesByConstructId)) {
+          const normSrc = normalizeVaultRelPath(src.path);
+          const matches =
+            normSrc === norm ||
+            (kind === "directory" && normSrc.startsWith(`${norm}/`));
+          if (matches) {
+            removedIds.add(cid);
+          } else {
+            nextSources[cid] = src;
+          }
+        }
+        return {
+          diskSourcesByConstructId: nextSources,
+          diskUnsavedIds: prev.diskUnsavedIds.filter((id) => !removedIds.has(id)),
+        };
+      });
+      await get().refreshDiskVaultTree();
+      get().addToast({
+        kind: "info",
+        title: `Deleted ${kind === "directory" ? "folder" : "file"} "${label}"`,
+        description: norm,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not delete "${label}"`,
         description: err instanceof Error ? err.message : String(err),
       });
       return false;

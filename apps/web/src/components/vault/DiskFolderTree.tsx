@@ -2,14 +2,18 @@ import React, { useMemo, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
+  Copy,
   Dna,
   FileCode2,
   Folder,
   FolderOpen,
+  FolderPlus,
+  Pencil,
   RefreshCw,
   RotateCcw,
   Save,
   Search,
+  Trash2,
   Unlink,
   X,
 } from "lucide-react";
@@ -19,7 +23,9 @@ import {
   filterDiskVaultTree,
 } from "../../lib/disk-vault";
 import { useWorkbenchStore } from "../../store/workbench-store";
+import { ConfirmModal, ContextMenu, type ContextMenuItem } from "../common";
 import { getRailTheme } from "./themeClasses";
+import { SaveToFolderModal } from "./SaveToFolderModal";
 
 interface DiskFolderTreeProps {
   theme: "dark" | "light";
@@ -73,12 +79,44 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
   const revertConstructFromDisk = useWorkbenchStore(
     (s) => s.revertConstructFromDisk,
   );
+  const createDiskVaultFolder = useWorkbenchStore(
+    (s) => s.createDiskVaultFolder,
+  );
+  const renameDiskVaultEntry = useWorkbenchStore((s) => s.renameDiskVaultEntry);
+  const duplicateDiskVaultFile = useWorkbenchStore(
+    (s) => s.duplicateDiskVaultFile,
+  );
+  const deleteDiskVaultEntry = useWorkbenchStore((s) => s.deleteDiskVaultEntry);
   const refreshDiskVaultTree = useWorkbenchStore((s) => s.refreshDiskVaultTree);
   const disconnectDiskVault = useWorkbenchStore((s) => s.disconnectDiskVault);
 
   const [query, setQuery] = useState("");
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [openingPath, setOpeningPath] = useState<string | null>(null);
+
+  // Milestone 2: Folder creation, inline rename, delete confirmation, Save-to-Folder modal, context menu
+  const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
+  const [newFolderName, setNewFolderName] = useState("");
+  const [renamingEntry, setRenamingEntry] = useState<{
+    relPath: string;
+    kind: "file" | "directory";
+  } | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<DiskVaultEntry | null>(null);
+  const [saveModalTarget, setSaveModalTarget] = useState<{
+    open: boolean;
+    initialFolder: string;
+  }>({ open: false, initialFolder: "" });
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    entry: DiskVaultEntry;
+  } | null>(null);
+
+  const activeConstruct = useMemo(
+    () => constructs.find((c) => c.id === activeConstructId) ?? null,
+    [constructs, activeConstructId],
+  );
 
   // Map relPath -> open constructId (so tree highlights open, active, and unsaved files!)
   const openConstructIdByPath = useMemo(() => {
@@ -102,12 +140,13 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     [diskVaultTree, query],
   );
 
-  const activeIsDiskUnsaved = Boolean(
-    activeConstructId && unsavedSet.has(activeConstructId),
-  );
   const activeDiskSource = activeConstructId
     ? diskSourcesByConstructId[activeConstructId]
     : undefined;
+  const activeIsDiskUnsaved = Boolean(
+    activeConstructId && unsavedSet.has(activeConstructId),
+  );
+  const activeIsUnfiled = Boolean(activeConstruct && !activeDiskSource);
 
   const toggleDir = (relPath: string) => {
     setExpandedDirs((prev) => ({ ...prev, [relPath]: !prev[relPath] }));
@@ -122,52 +161,296 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     }
   };
 
+  const handleCommitNewFolder = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (newFolderParent === null) return;
+    const trimmed = newFolderName.trim();
+    if (!trimmed) {
+      setNewFolderParent(null);
+      return;
+    }
+    const ok = await createDiskVaultFolder(newFolderParent, trimmed);
+    if (ok) {
+      if (newFolderParent) {
+        setExpandedDirs((prev) => ({ ...prev, [newFolderParent]: true }));
+      }
+      setNewFolderParent(null);
+      setNewFolderName("");
+    }
+  };
+
+  const handleCommitRename = async () => {
+    if (!renamingEntry) return;
+    const trimmed = renameDraft.trim();
+    const target = renamingEntry;
+    setRenamingEntry(null);
+    setRenameDraft("");
+    if (!trimmed) return;
+    await renameDiskVaultEntry(target.relPath, trimmed, target.kind);
+  };
+
+  const contextMenuItems = useMemo<ContextMenuItem[]>(() => {
+    if (!contextMenu) return [];
+    const entry = contextMenu.entry;
+    if (entry.kind === "directory") {
+      const items: ContextMenuItem[] = [
+        {
+          id: "new-subfolder",
+          label: "New Subfolder...",
+          icon: <FolderPlus className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setExpandedDirs((prev) => ({ ...prev, [entry.relPath]: true }));
+            setNewFolderParent(entry.relPath);
+            setNewFolderName("");
+          },
+        },
+      ];
+      if (activeConstruct) {
+        items.push({
+          id: "save-active-here",
+          label: `Save "${activeConstruct.name}" Here...`,
+          icon: <Save className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setSaveModalTarget({ open: true, initialFolder: entry.relPath });
+          },
+        });
+      }
+      items.push(
+        {
+          id: "rename-folder",
+          label: "Rename Folder",
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          separatorBefore: true,
+          onSelect: () => {
+            setRenamingEntry({ relPath: entry.relPath, kind: "directory" });
+            setRenameDraft(entry.name);
+          },
+        },
+        {
+          id: "delete-folder",
+          label: "Delete Folder...",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          onSelect: () => setDeleteTarget(entry),
+        },
+      );
+      return items;
+    }
+
+    // File entry actions
+    const openCid = openConstructIdByPath.get(entry.relPath);
+    const isUnsaved = Boolean(openCid && unsavedSet.has(openCid));
+    const items: ContextMenuItem[] = [
+      {
+        id: "open-file",
+        label: openCid ? "Switch to Tab" : "Open Construct",
+        icon: <Dna className="w-3.5 h-3.5" />,
+        onSelect: () => void handleOpenFile(entry.relPath),
+      },
+    ];
+    if (isUnsaved && openCid) {
+      items.push(
+        {
+          id: "save-file",
+          label: "Save Changes to Disk",
+          icon: <Save className="w-3.5 h-3.5" />,
+          shortcut: "Ctrl+S",
+          onSelect: () => void saveConstructToDiskVault(openCid),
+        },
+        {
+          id: "revert-file",
+          label: "Revert from Disk",
+          icon: <RotateCcw className="w-3.5 h-3.5" />,
+          onSelect: () => void revertConstructFromDisk(openCid),
+        },
+      );
+    }
+    items.push(
+      {
+        id: "duplicate-file",
+        label: "Duplicate File",
+        icon: <Copy className="w-3.5 h-3.5" />,
+        separatorBefore: true,
+        onSelect: () => void duplicateDiskVaultFile(entry.relPath),
+      },
+      {
+        id: "rename-file",
+        label: "Rename File",
+        icon: <Pencil className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          setRenamingEntry({ relPath: entry.relPath, kind: "file" });
+          setRenameDraft(entry.name);
+        },
+      },
+      {
+        id: "delete-file",
+        label: "Delete File...",
+        icon: <Trash2 className="w-3.5 h-3.5" />,
+        danger: true,
+        separatorBefore: true,
+        onSelect: () => setDeleteTarget(entry),
+      },
+    );
+    return items;
+  }, [
+    contextMenu,
+    activeConstruct,
+    openConstructIdByPath,
+    unsavedSet,
+    saveConstructToDiskVault,
+    revertConstructFromDisk,
+    duplicateDiskVaultFile,
+  ]);
+
   const renderNode = (node: DiskVaultEntry, depth: number): React.ReactNode => {
     const padLeft = 8 + depth * 14;
+    const isRenaming = renamingEntry?.relPath === node.relPath;
 
     if (node.kind === "directory") {
-      const isExpanded = query.trim().length > 0 || Boolean(expandedDirs[node.relPath]);
+      const isExpanded =
+        query.trim().length > 0 ||
+        Boolean(expandedDirs[node.relPath]) ||
+        newFolderParent === node.relPath;
       const childCount = countConstructFilesInTree(node.children ?? []);
 
       return (
         <div key={node.relPath}>
-          <button
-            type="button"
-            onClick={() => toggleDir(node.relPath)}
+          <div
             style={{ paddingLeft: `${padLeft}px` }}
-            className={`w-full pr-2 py-1 rounded-md flex items-center gap-1.5 text-left text-xs font-medium transition-colors cursor-pointer ${
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setContextMenu({ x: e.clientX, y: e.clientY, entry: node });
+            }}
+            className={`group pr-1.5 py-1 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors ${
               t.isDark
                 ? "text-slate-200 hover:bg-white/[0.05]"
                 : "text-slate-800 hover:bg-slate-100"
             }`}
           >
-            {isExpanded ? (
-              <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-65" />
+            {isRenaming ? (
+              <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                <Folder
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    t.isDark ? "text-amber-300" : "text-amber-600"
+                  }`}
+                />
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameDraft}
+                  onChange={(e) => setRenameDraft(e.target.value)}
+                  onBlur={() => void handleCommitRename()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCommitRename();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setRenamingEntry(null);
+                    }
+                  }}
+                  aria-label={`Rename folder ${node.name}`}
+                  className={`flex-1 min-w-0 rounded border px-1.5 py-0.5 text-xs outline-none ${t.inputBg}`}
+                />
+              </div>
             ) : (
-              <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-65" />
+              <>
+                <button
+                  type="button"
+                  onClick={() => toggleDir(node.relPath)}
+                  className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
+                >
+                  {isExpanded ? (
+                    <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-65" />
+                  ) : (
+                    <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-65" />
+                  )}
+                  {isExpanded ? (
+                    <FolderOpen
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        t.isDark ? "text-amber-300" : "text-amber-600"
+                      }`}
+                    />
+                  ) : (
+                    <Folder
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        t.isDark ? "text-amber-300/85" : "text-amber-600/85"
+                      }`}
+                    />
+                  )}
+                  <span className="truncate flex-1">{node.name}</span>
+                  <span
+                    className={`text-[10px] font-mono shrink-0 ${
+                      t.isDark ? "text-slate-500" : "text-slate-400"
+                    }`}
+                  >
+                    {childCount}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setExpandedDirs((prev) => ({ ...prev, [node.relPath]: true }));
+                    setNewFolderParent(node.relPath);
+                    setNewFolderName("");
+                  }}
+                  title={`New subfolder inside ${node.name}`}
+                  aria-label={`New subfolder inside ${node.name}`}
+                  className={`p-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer ${
+                    t.isDark
+                      ? "text-slate-400 hover:bg-white/10 hover:text-slate-100"
+                      : "text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                  }`}
+                >
+                  <FolderPlus className="w-3 h-3" />
+                </button>
+              </>
             )}
-            {isExpanded ? (
-              <FolderOpen
+          </div>
+
+          {isExpanded && newFolderParent === node.relPath && (
+            <form
+              onSubmit={(e) => void handleCommitNewFolder(e)}
+              style={{ paddingLeft: `${padLeft + 18}px` }}
+              className="pr-2 py-1 flex items-center gap-1"
+            >
+              <FolderPlus
                 className={`w-3.5 h-3.5 shrink-0 ${
                   t.isDark ? "text-amber-300" : "text-amber-600"
                 }`}
               />
-            ) : (
-              <Folder
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  t.isDark ? "text-amber-300/85" : "text-amber-600/85"
-                }`}
+              <input
+                type="text"
+                autoFocus
+                value={newFolderName}
+                onChange={(e) => setNewFolderName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setNewFolderParent(null);
+                  }
+                }}
+                placeholder="New subfolder name..."
+                className={`flex-1 min-w-0 rounded border px-1.5 py-0.5 text-xs outline-none ${t.inputBg}`}
               />
-            )}
-            <span className="truncate flex-1">{node.name}</span>
-            <span
-              className={`text-[10px] font-mono shrink-0 ${
-                t.isDark ? "text-slate-500" : "text-slate-400"
-              }`}
-            >
-              {childCount}
-            </span>
-          </button>
+              <button
+                type="submit"
+                disabled={!newFolderName.trim()}
+                className="px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[10px] font-semibold cursor-pointer"
+              >
+                Add
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewFolderParent(null)}
+                aria-label="Cancel new subfolder"
+                className={`p-0.5 rounded cursor-pointer ${t.textMuted}`}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </form>
+          )}
 
           {isExpanded && node.children && node.children.length > 0 && (
             <div className="space-y-0.5">
@@ -182,13 +465,16 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     const isActive = Boolean(openCid && openCid === activeConstructId);
     const isUnsaved = Boolean(openCid && unsavedSet.has(openCid));
     const isOpening = openingPath === node.relPath;
-    const shortExt =
-      node.ext === "pstash.json" ? "pstash" : node.ext ?? "";
+    const shortExt = node.ext === "pstash.json" ? "pstash" : node.ext ?? "";
 
     return (
       <div
         key={node.relPath}
         style={{ paddingLeft: `${padLeft + 6}px` }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setContextMenu({ x: e.clientX, y: e.clientY, entry: node });
+        }}
         className={`group pr-1.5 py-1 rounded-md flex items-center gap-1.5 text-xs transition-colors ${
           isActive
             ? t.isDark
@@ -203,82 +489,113 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
                 : "text-slate-700 hover:bg-slate-100"
         }`}
       >
-        <button
-          type="button"
-          onClick={() => void handleOpenFile(node.relPath)}
-          disabled={isOpening}
-          title={`${node.relPath}${isUnsaved ? " · Unsaved changes (Ctrl+S to save)" : ""}`}
-          className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
-        >
-          {node.ext === "dna" || node.ext === "gb" || node.ext === "gbk" || node.ext === "ape" ? (
-            <Dna
-              className={`w-3.5 h-3.5 shrink-0 ${
-                isActive
-                  ? t.isDark
-                    ? "text-cyan-300"
-                    : "text-indigo-600"
-                  : t.isDark
-                    ? "text-cyan-400/75"
-                    : "text-cyan-700/80"
-              }`}
-            />
-          ) : (
-            <FileCode2
-              className={`w-3.5 h-3.5 shrink-0 ${
-                t.isDark ? "text-slate-400" : "text-slate-500"
-              }`}
-            />
-          )}
-          <span className="truncate flex-1">{node.name}</span>
-          {isUnsaved && (
-            <span
-              title="Unsaved edits — click Save or press Ctrl+S"
-              className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-            />
-          )}
-          {shortExt && !isUnsaved && (
-            <span
-              className={`px-1 py-0.2 rounded border text-[9.5px] font-mono uppercase shrink-0 ${getExtBadgeClass(
-                node.ext,
-                t.isDark,
-              )}`}
-            >
-              {shortExt}
-            </span>
-          )}
-        </button>
-
-        {isUnsaved && openCid && (
-          <div className="flex items-center gap-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void saveConstructToDiskVault(openCid);
+        {isRenaming ? (
+          <div className="flex-1 flex items-center gap-1.5 min-w-0">
+            <Dna className="w-3.5 h-3.5 shrink-0 opacity-70" />
+            <input
+              type="text"
+              autoFocus
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={() => void handleCommitRename()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleCommitRename();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  setRenamingEntry(null);
+                }
               }}
-              title="Save changes back to disk (Ctrl+S)"
-              aria-label={`Save ${node.name} to disk`}
-              className="p-0.5 rounded bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
-            >
-              <Save className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                void revertConstructFromDisk(openCid);
-              }}
-              title="Discard edits and reload from disk"
-              aria-label={`Revert ${node.name} from disk`}
-              className={`p-0.5 rounded cursor-pointer ${
-                t.isDark
-                  ? "text-amber-300 hover:bg-amber-500/20"
-                  : "text-amber-700 hover:bg-amber-100"
-              }`}
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
+              aria-label={`Rename file ${node.name}`}
+              className={`flex-1 min-w-0 rounded border px-1.5 py-0.5 text-xs font-mono outline-none ${t.inputBg}`}
+            />
           </div>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => void handleOpenFile(node.relPath)}
+              disabled={isOpening}
+              title={`${node.relPath}${
+                isUnsaved ? " · Unsaved changes (Ctrl+S to save)" : ""
+              } · Right-click for actions`}
+              className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
+            >
+              {node.ext === "dna" ||
+              node.ext === "gb" ||
+              node.ext === "gbk" ||
+              node.ext === "ape" ? (
+                <Dna
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isActive
+                      ? t.isDark
+                        ? "text-cyan-300"
+                        : "text-indigo-600"
+                      : t.isDark
+                        ? "text-cyan-400/75"
+                        : "text-cyan-700/80"
+                  }`}
+                />
+              ) : (
+                <FileCode2
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    t.isDark ? "text-slate-400" : "text-slate-500"
+                  }`}
+                />
+              )}
+              <span className="truncate flex-1">{node.name}</span>
+              {isUnsaved && (
+                <span
+                  title="Unsaved edits — click Save or press Ctrl+S"
+                  className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                />
+              )}
+              {shortExt && !isUnsaved && (
+                <span
+                  className={`px-1 py-0.2 rounded border text-[9.5px] font-mono uppercase shrink-0 ${getExtBadgeClass(
+                    node.ext,
+                    t.isDark,
+                  )}`}
+                >
+                  {shortExt}
+                </span>
+              )}
+            </button>
+
+            {isUnsaved && openCid && (
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void saveConstructToDiskVault(openCid);
+                  }}
+                  title="Save changes back to disk (Ctrl+S)"
+                  aria-label={`Save ${node.name} to disk`}
+                  className="p-0.5 rounded bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
+                >
+                  <Save className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void revertConstructFromDisk(openCid);
+                  }}
+                  title="Discard edits and reload from disk"
+                  aria-label={`Revert ${node.name} from disk`}
+                  className={`p-0.5 rounded cursor-pointer ${
+                    t.isDark
+                      ? "text-amber-300 hover:bg-amber-500/20"
+                      : "text-amber-700 hover:bg-amber-100"
+                  }`}
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
     );
@@ -307,6 +624,22 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           </div>
 
           <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setNewFolderParent("");
+                setNewFolderName("");
+              }}
+              title="New project subfolder at root"
+              aria-label="New project subfolder"
+              className={`p-1 rounded transition-colors cursor-pointer ${
+                t.isDark
+                  ? "text-slate-400 hover:bg-white/[0.08] hover:text-amber-300"
+                  : "text-slate-500 hover:bg-slate-200/70 hover:text-amber-700"
+              }`}
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => void refreshDiskVaultTree()}
@@ -352,6 +685,49 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           </div>
         </div>
 
+        {/* Inline New Root Subfolder Form */}
+        {newFolderParent === "" && (
+          <form
+            onSubmit={(e) => void handleCommitNewFolder(e)}
+            className="flex items-center gap-1"
+          >
+            <FolderPlus
+              className={`w-3.5 h-3.5 shrink-0 ${
+                t.isDark ? "text-amber-300" : "text-amber-600"
+              }`}
+            />
+            <input
+              type="text"
+              autoFocus
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setNewFolderParent(null);
+                }
+              }}
+              placeholder="New project folder name..."
+              className={`flex-1 min-w-0 rounded border px-2 py-1 text-xs outline-none ${t.inputBg}`}
+            />
+            <button
+              type="submit"
+              disabled={!newFolderName.trim()}
+              className="px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[10.5px] font-semibold cursor-pointer"
+            >
+              Create
+            </button>
+            <button
+              type="button"
+              onClick={() => setNewFolderParent(null)}
+              aria-label="Cancel new folder"
+              className={`p-1 rounded cursor-pointer ${t.textMuted}`}
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </form>
+        )}
+
         {/* Active Unsaved Disk File Bar: Explicit Save or Revert */}
         {activeIsDiskUnsaved && activeConstructId && activeDiskSource && (
           <div
@@ -396,6 +772,26 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           </div>
         )}
 
+        {/* Quick Save-to-Folder prompt when active construct is unfiled (e.g. new Gibson assembly) */}
+        {activeIsUnfiled && activeConstruct && (
+          <button
+            type="button"
+            onClick={() => setSaveModalTarget({ open: true, initialFolder: "" })}
+            className={`w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+              t.isDark
+                ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
+                : "border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100"
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0">
+              <Save className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                Save &ldquo;{activeConstruct.name}&rdquo; to folder...
+              </span>
+            </span>
+          </button>
+        )}
+
         {/* Folder Search Filter */}
         <div className="relative">
           <Search
@@ -434,6 +830,59 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           filteredTree.map((node) => renderNode(node, 0))
         )}
       </div>
+
+      {/* Right-Click Context Menu for Folders & Files */}
+      <ContextMenu
+        isOpen={Boolean(contextMenu)}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        items={contextMenuItems}
+        isDark={t.isDark}
+        ariaLabel="Folder vault actions"
+        onClose={() => setContextMenu(null)}
+      />
+
+      {/* Delete Confirmation Dialog */}
+      <ConfirmModal
+        isOpen={Boolean(deleteTarget)}
+        title={
+          deleteTarget?.kind === "directory"
+            ? `Delete folder "${deleteTarget.name}"?`
+            : `Delete file "${deleteTarget?.name ?? ""}"?`
+        }
+        description={
+          deleteTarget?.kind === "directory"
+            ? `This permanently deletes the folder "${deleteTarget.relPath}" and all files inside it from your disk.`
+            : `This permanently deletes "${deleteTarget?.relPath ?? ""}" from your disk.`
+        }
+        details={
+          deleteTarget?.kind === "directory"
+            ? [
+                `Contains ${countConstructFilesInTree(deleteTarget.children ?? [])} plasmid file(s)`,
+                "This action cannot be undone by pStash (check OS/cloud trash if using OneDrive/Dropbox).",
+              ]
+            : undefined
+        }
+        confirmLabel={deleteTarget?.kind === "directory" ? "Delete Folder" : "Delete File"}
+        danger
+        isDark={t.isDark}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          const target = deleteTarget;
+          setDeleteTarget(null);
+          void deleteDiskVaultEntry(target.relPath, target.kind);
+        }}
+      />
+
+      {/* Save Construct to Project Subfolder Modal */}
+      <SaveToFolderModal
+        isOpen={saveModalTarget.open}
+        construct={activeConstruct}
+        initialFolderRelPath={saveModalTarget.initialFolder}
+        isDark={t.isDark}
+        onClose={() => setSaveModalTarget({ open: false, initialFolder: "" })}
+      />
     </div>
   );
 };
