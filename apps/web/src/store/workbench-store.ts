@@ -212,8 +212,9 @@ export interface StoredVerificationEvidence {
 
 interface UndoEntry {
   constructId: string;
-  previous: Construct;
+  previous?: Construct;
   previousVerificationReport?: VerificationReport | null;
+  previousManualTranslations?: Feature[];
   summary: string;
   approxBytes: number;
 }
@@ -251,6 +252,23 @@ export const DEFAULT_ACTIVE_ENZYMES: string[] = [
 
 function cloneConstruct(c: Construct): Construct {
   return JSON.parse(JSON.stringify(c)) as Construct;
+}
+
+function cloneFeatureList(list: readonly Feature[] | undefined): Feature[] {
+  return list && list.length > 0 ? (JSON.parse(JSON.stringify(list)) as Feature[]) : [];
+}
+
+function featureSegmentsOverlap(a: Feature, b: Feature): boolean {
+  for (const sa of a.segments) {
+    const aStart = Math.min(sa.start, sa.end);
+    const aEnd = Math.max(sa.start, sa.end);
+    for (const sb of b.segments) {
+      const bStart = Math.min(sb.start, sb.end);
+      const bEnd = Math.max(sb.start, sb.end);
+      if (aStart < bEnd && bStart < aEnd) return true;
+    }
+  }
+  return false;
 }
 
 function cloneVerificationReport(
@@ -319,48 +337,76 @@ function applyHistoryTransition(
     return;
   }
 
-  const clonedCurrent = cloneConstruct(current);
-  const currentReportSnapshot = cloneVerificationReport(
-    state.verificationReports[current.id],
-  );
-  const nextReports = applyVerificationReportSnapshot(
-    state.verificationReports,
-    current.id,
-    entry.previousVerificationReport,
-  );
-  const nextRev = (state.constructRevisions[current.id] ?? 1) + 1;
   const openTabIds = state.openTabIds.includes(current.id)
     ? state.openTabIds
     : [...state.openTabIds, current.id];
   const existingTargetStack =
     direction === "undo" ? state.redoStack : state.undoStack;
 
+  const hasConstructChange = entry.previous !== undefined;
+  const hasManualTrChange = entry.previousManualTranslations !== undefined;
+
+  const clonedCurrent = hasConstructChange ? cloneConstruct(current) : undefined;
+  const currentReportSnapshot = hasConstructChange
+    ? cloneVerificationReport(state.verificationReports[current.id])
+    : undefined;
+  const nextReports = hasConstructChange
+    ? applyVerificationReportSnapshot(
+        state.verificationReports,
+        current.id,
+        entry.previousVerificationReport,
+      )
+    : state.verificationReports;
+  const currentManualTranslations = hasManualTrChange
+    ? cloneFeatureList(state.manualTranslationsByConstruct[current.id])
+    : undefined;
+  const nextManualTranslationsByConstruct = hasManualTrChange
+    ? {
+        ...state.manualTranslationsByConstruct,
+        [current.id]: cloneFeatureList(entry.previousManualTranslations),
+      }
+    : state.manualTranslationsByConstruct;
+  const nextRev = (state.constructRevisions[current.id] ?? 1) + 1;
+
+  const inverseEntry: UndoEntry = {
+    constructId: current.id,
+    ...(clonedCurrent !== undefined ? { previous: clonedCurrent } : {}),
+    ...(currentReportSnapshot !== undefined
+      ? { previousVerificationReport: currentReportSnapshot }
+      : {}),
+    ...(currentManualTranslations !== undefined
+      ? { previousManualTranslations: currentManualTranslations }
+      : {}),
+    summary: entry.summary,
+    approxBytes: clonedCurrent
+      ? estimateBytes(clonedCurrent, currentReportSnapshot)
+      : Math.max(512, JSON.stringify(currentManualTranslations ?? []).length * 2),
+  };
+
   set({
-    constructs: state.constructs.map((c) =>
-      c.id === entry!.constructId ? entry!.previous : c,
-    ),
-    constructRevisions: {
-      ...state.constructRevisions,
-      [current.id]: nextRev,
-    },
-      verificationReports: nextReports,
+    ...(hasConstructChange
+      ? {
+          constructs: state.constructs.map((c) =>
+            c.id === entry!.constructId ? entry!.previous! : c,
+          ),
+          constructRevisions: {
+            ...state.constructRevisions,
+            [current.id]: nextRev,
+          },
+          verificationReports: nextReports,
+          cursorBp:
+            state.cursorBp !== null
+              ? Math.min(state.cursorBp, entry.previous!.sequence.length)
+              : null,
+        }
+      : {}),
+    ...(hasManualTrChange
+      ? { manualTranslationsByConstruct: nextManualTranslationsByConstruct }
+      : {}),
     activeConstructId: current.id,
     openTabIds,
-    cursorBp:
-      state.cursorBp !== null
-        ? Math.min(state.cursorBp, entry.previous.sequence.length)
-        : null,
     [sourceKey]: sourceStack,
-    [targetKey]: trimHistoryToBudget([
-      ...existingTargetStack,
-      {
-        constructId: current.id,
-        previous: clonedCurrent,
-        previousVerificationReport: currentReportSnapshot,
-        summary: entry.summary,
-        approxBytes: estimateBytes(clonedCurrent, currentReportSnapshot),
-      },
-    ]),
+    [targetKey]: trimHistoryToBudget([...existingTargetStack, inverseEntry]),
   } as Partial<WorkbenchState>);
 
   const verb = direction === "undo" ? "Undid" : "Redid";
@@ -2063,23 +2109,49 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   addManualTranslation: (constructId, feature) =>
     set((state) => {
-      const list = state.manualTranslationsByConstruct[constructId] ?? [];
-      const deduped = list.filter((f) => f.id !== feature.id);
+      const prevList = state.manualTranslationsByConstruct[constructId] ?? [];
+      // Replace any existing manual translation overlapping this region (e.g. switching Sense <-> Antisense)
+      const nonOverlapping = prevList.filter(
+        (f) => f.id !== feature.id && !featureSegmentsOverlap(f, feature),
+      );
+      const prevSnapshot = cloneFeatureList(prevList);
+      const strandLabel = feature.strand === 1 ? "Sense +" : "Antisense −";
+      const undoEntry: UndoEntry = {
+        constructId,
+        previousManualTranslations: prevSnapshot,
+        summary: `Translate ${feature.name} (${strandLabel})`,
+        approxBytes: Math.max(512, JSON.stringify(prevSnapshot).length * 2),
+      };
       return {
         manualTranslationsByConstruct: {
           ...state.manualTranslationsByConstruct,
-          [constructId]: [...deduped, feature],
+          [constructId]: [...nonOverlapping, feature],
         },
+        undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
+        redoStack: [],
       };
     }),
 
   clearManualTranslations: (constructId) =>
-    set((state) => ({
-      manualTranslationsByConstruct: {
-        ...state.manualTranslationsByConstruct,
-        [constructId]: [],
-      },
-    })),
+    set((state) => {
+      const prevList = state.manualTranslationsByConstruct[constructId] ?? [];
+      if (prevList.length === 0) return state;
+      const prevSnapshot = cloneFeatureList(prevList);
+      const undoEntry: UndoEntry = {
+        constructId,
+        previousManualTranslations: prevSnapshot,
+        summary: "Clear selection translations",
+        approxBytes: Math.max(512, JSON.stringify(prevSnapshot).length * 2),
+      };
+      return {
+        manualTranslationsByConstruct: {
+          ...state.manualTranslationsByConstruct,
+          [constructId]: [],
+        },
+        undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
+        redoStack: [],
+      };
+    }),
 
   setDirectEditMode: (enabled) => {
     const state = get();

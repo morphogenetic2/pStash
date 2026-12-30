@@ -394,6 +394,10 @@ export function computeCdsRowCodons(
   const codons: CdsRowCodon[] = [];
   if (seqLength <= 0 || rowEndBp <= rowStartBp) return codons;
 
+  // Higher-index intervals (including user manual translations appended after construct features)
+  // take precedence on overlapping base positions so Sense/Antisense letters never stack on top of each other.
+  const occupiedBps = new Set<number>();
+
   const pushCodon = (
     startBp: number,
     codonStr: string,
@@ -404,6 +408,18 @@ export function computeCdsRowCodons(
     if (codonStr.length !== 3) return;
     const basesInRow = countCodonBasesInRow(startBp, rowStartBp, rowEndBp);
     if (basesInRow <= 0) return;
+    for (let k = 0; k < 3; k++) {
+      const bp = startBp + k;
+      if (bp >= rowStartBp && bp < rowEndBp && occupiedBps.has(bp)) {
+        return;
+      }
+    }
+    for (let k = 0; k < 3; k++) {
+      const bp = startBp + k;
+      if (bp >= rowStartBp && bp < rowEndBp) {
+        occupiedBps.add(bp);
+      }
+    }
     codons.push({
       startBp,
       codonStr,
@@ -415,7 +431,8 @@ export function computeCdsRowCodons(
     });
   };
 
-  for (const cds of cdsIntervals) {
+  for (let ci = cdsIntervals.length - 1; ci >= 0; ci--) {
+    const cds = cdsIntervals[ci];
     if (cds.end <= rowStartBp || cds.start >= rowEndBp) continue;
     const overlapStart = Math.max(cds.start, rowStartBp);
     const overlapEnd = Math.min(cds.end, rowEndBp);
@@ -499,6 +516,7 @@ export function computeCdsRowCodons(
     }
   }
 
+  codons.sort((a, b) => a.startBp - b.startBp);
   return codons;
 }
 
