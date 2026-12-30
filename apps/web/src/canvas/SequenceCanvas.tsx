@@ -149,7 +149,8 @@ export type DirectEditKeyAction =
   | { kind: "backspace" }
   | { kind: "delete" }
   | { kind: "commit" }
-  | { kind: "cancel" };
+  | { kind: "cancel" }
+  | { kind: "click_away" };
 
 export interface StagedSequenceEditVisual {
   mode: "insert" | "replace" | "delete";
@@ -3479,6 +3480,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         // Ignore selection start inside left coordinate gutter
         if (x < propsRef.current.rowMetrics.gutterWidth - 4) {
+          return;
+        }
+
+        // Guard active inline staged edit: keep scroll & hover active, but never silently
+        // discard staged bases on an accidental canvas click — nudge the OK/Cancel bar instead.
+        if (propsRef.current.stagedEdit) {
+          propsRef.current.onDirectEditKey?.({ kind: "click_away" });
           return;
         }
 

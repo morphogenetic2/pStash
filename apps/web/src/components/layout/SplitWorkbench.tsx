@@ -68,6 +68,7 @@ import { InlineSequenceEditPopover } from "./InlineSequenceEditPopover";
 import {
   type StagedSequenceEdit,
   applyDirectEditKeyToDraft,
+  applyPasteToDraft,
   buildStagedPreview,
 } from "../../lib/inline-sequence-edit";
 import {
@@ -175,6 +176,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const [findMaxMismatches, setFindMaxMismatches] = useState<FindMaxMismatches>(0);
   const [findIdx, setFindIdx] = useState(0);
   const [stagedEdit, setStagedEdit] = useState<StagedSequenceEdit | null>(null);
+  const [stagedNudgeNonce, setStagedNudgeNonce] = useState(0);
   const stagedEditRef = useRef<StagedSequenceEdit | null>(null);
   stagedEditRef.current = stagedEdit;
 
@@ -623,6 +625,16 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     requestAnimationFrame(() => sequenceRef.current?.focus());
   }, []);
 
+  const handlePasteIntoStagedEdit = useCallback(
+    (rawText: string) => {
+      if (!construct) return;
+      setStagedEdit((prev) =>
+        applyPasteToDraft(prev, rawText, construct.moleculeType),
+      );
+    },
+    [construct],
+  );
+
   const handleDirectEditKey = useCallback(
     (action: DirectEditKeyAction) => {
       if (!construct || !directEditMode || construct.moleculeType === "protein") return;
@@ -632,6 +644,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
       }
       if (action.kind === "cancel") {
         handleCancelStagedEdit();
+        return;
+      }
+      if (action.kind === "click_away") {
+        setStagedNudgeNonce((n) => n + 1);
         return;
       }
       setStagedEdit((prev) =>
@@ -1968,11 +1984,17 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               primerHybridization={primerHybridization}
               className="w-full h-full"
               onSelectionChange={(nextSel) => {
-                if (stagedEdit) setStagedEdit(null);
+                if (stagedEditRef.current) {
+                  setStagedNudgeNonce((n) => n + 1);
+                  return;
+                }
                 setSelection(nextSel);
               }}
               onCursorChange={(nextBp) => {
-                if (stagedEdit) setStagedEdit(null);
+                if (stagedEditRef.current) {
+                  setStagedNudgeNonce((n) => n + 1);
+                  return;
+                }
                 setCursorBp(nextBp);
               }}
               onDirectEditKey={handleDirectEditKey}
@@ -2006,7 +2028,9 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           staged={stagedEdit}
           construct={construct}
           theme={theme}
+          nudgeNonce={stagedNudgeNonce}
           getAnchorRect={getStagedAnchorRect}
+          onPasteSequence={handlePasteIntoStagedEdit}
           onConfirm={handleConfirmStagedEdit}
           onCancel={handleCancelStagedEdit}
         />

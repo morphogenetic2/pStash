@@ -14,10 +14,11 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, X } from "lucide-react";
-import { type Construct, checkEditCdsImpact } from "@pstash/bio-core";
+import { type Construct, checkEditCdsImpact, reverseComplement } from "@pstash/bio-core";
 import type { SequenceCanvasAnchorRect } from "../../canvas";
 import {
   type StagedSequenceEdit,
+  cleanInlineSequenceInput,
   computeActionBarPosition,
   computeSpanLength,
 } from "../../lib/inline-sequence-edit";
@@ -26,7 +27,9 @@ interface InlineSequenceEditPopoverProps {
   staged: StagedSequenceEdit;
   construct: Construct;
   theme: "dark" | "light";
+  nudgeNonce?: number;
   getAnchorRect: () => SequenceCanvasAnchorRect | null;
+  onPasteSequence: (rawText: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
 }
@@ -35,7 +38,9 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
   staged,
   construct,
   theme,
+  nudgeNonce = 0,
   getAnchorRect,
+  onPasteSequence,
   onConfirm,
   onCancel,
 }) => {
@@ -49,6 +54,15 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
     getAnchorRect(),
   );
   const [barSize, setBarSize] = useState({ width: 204, height: 34 });
+  const [nudged, setNudged] = useState(false);
+
+  // Brief visual highlight when the user clicks away on the canvas without confirming/cancelling
+  useEffect(() => {
+    if (nudgeNonce <= 0) return;
+    setNudged(true);
+    const id = window.setTimeout(() => setNudged(false), 650);
+    return () => window.clearTimeout(id);
+  }, [nudgeNonce]);
 
   // Track leading base screen position smoothly across scroll / resize while staging
   useEffect(() => {
@@ -88,18 +102,21 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
     }
   }, [barSize.width, barSize.height, staged]);
 
-  // Global Enter / Esc shortcuts while staging (capture phase so App.tsx Esc doesn't clash)
+  // Global Enter / Esc / Ctrl+Z / Ctrl+Shift+V & Paste interception while staging
+  // (capture phase so App.tsx global handlers never mutate the construct underneath the staged draft)
   useEffect(() => {
+    const isEditable = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      return Boolean(
+        el &&
+          (el.tagName === "INPUT" ||
+            el.tagName === "TEXTAREA" ||
+            el.isContentEditable),
+      );
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
+      if (isEditable(e.target)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -108,15 +125,62 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
         e.preventDefault();
         e.stopPropagation();
         onCancel();
-      } else if (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === "v"
+      ) {
+        // Intercept Ctrl+Shift+V (paste reverse complement) into the staged draft
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+          void navigator.clipboard
+            .readText()
+            .then((text) => {
+              const cleaned = cleanInlineSequenceInput(
+                text,
+                construct.moleculeType,
+              ).sequence;
+              if (cleaned) {
+                const rc = reverseComplement(
+                  cleaned,
+                  construct.moleculeType === "RNA",
+                );
+                onPasteSequence(rc);
+              }
+            })
+            .catch(() => {});
+        }
+      } else if (
+        e.key === "Enter" &&
+        !e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
         e.preventDefault();
         e.stopPropagation();
         onConfirm();
       }
     };
+
+    const onPaste = (e: ClipboardEvent) => {
+      if (isEditable(e.target)) return;
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      if (!text) return;
+      e.preventDefault();
+      e.stopPropagation();
+      onPasteSequence(text);
+    };
+
     window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [onConfirm, onCancel]);
+    window.addEventListener("paste", onPaste, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("paste", onPaste, true);
+    };
+  }, [construct.moleculeType, onConfirm, onCancel, onPasteSequence]);
 
   const spanLen = useMemo(
     () =>
@@ -207,10 +271,14 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
         top: `${layout.top}px`,
         zIndex: 80,
       }}
-      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border shadow-xl backdrop-blur-md select-none ${
-        isDark
-          ? "bg-[#141824]/95 border-white/15 text-slate-100 shadow-black/60"
-          : "bg-white/98 border-slate-300 text-slate-900 shadow-slate-900/20"
+      className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border shadow-xl backdrop-blur-md select-none transition-all ${
+        nudged
+          ? isDark
+            ? "bg-[#141824]/95 border-amber-400 ring-2 ring-amber-400/50 text-slate-100 shadow-black/60 scale-[1.03]"
+            : "bg-white/98 border-amber-500 ring-2 ring-amber-400/50 text-slate-900 shadow-slate-900/20 scale-[1.03]"
+          : isDark
+            ? "bg-[#141824]/95 border-white/15 text-slate-100 shadow-black/60"
+            : "bg-white/98 border-slate-300 text-slate-900 shadow-slate-900/20"
       }`}
     >
       {/* Pointer caret toward exact leading base */}

@@ -117,7 +117,13 @@ export function applyDirectEditKeyToDraft(
   cursorBp: number | null,
 ): StagedSequenceEdit | null {
   if (construct.moleculeType === "protein") return null;
-  if (action.kind === "commit" || action.kind === "cancel") return current;
+  if (
+    action.kind === "commit" ||
+    action.kind === "cancel" ||
+    action.kind === "click_away"
+  ) {
+    return current;
+  }
 
   const seqLen = construct.sequence.length;
   const isCircular = construct.topology === "circular";
@@ -234,6 +240,34 @@ export function applyDirectEditKeyToDraft(
     end: caret + 1,
     wrapsOrigin: false,
     sequence: "",
+  };
+}
+
+/**
+ * Appends pasted DNA/RNA bases directly into an active staged edit instead of
+ * letting a global paste handler mutate the underlying construct underneath it.
+ * - For `insert` / `replace`: appends cleaned bases to the staged sequence.
+ * - For `delete`: converts the struck-through deletion into an inline `replace`
+ *   with the pasted bases.
+ */
+export function applyPasteToDraft(
+  current: StagedSequenceEdit | null,
+  rawPastedText: string,
+  moleculeType: Construct["moleculeType"],
+): StagedSequenceEdit | null {
+  if (!current || moleculeType === "protein") return current;
+  const cleaned = cleanInlineSequenceInput(rawPastedText, moleculeType).sequence;
+  if (!cleaned) return current;
+  if (current.mode === "delete") {
+    return {
+      ...current,
+      mode: "replace",
+      sequence: cleaned,
+    };
+  }
+  return {
+    ...current,
+    sequence: current.sequence + cleaned,
   };
 }
 

@@ -4,6 +4,7 @@ import { PET28A_EGFP_CONSTRUCT } from "@pstash/bio-core/fixtures";
 import { useWorkbenchStore } from "../store/workbench-store";
 import {
   applyDirectEditKeyToDraft,
+  applyPasteToDraft,
   buildStagedPreview,
   cleanInlineSequenceInput,
   computeActionBarPosition,
@@ -197,5 +198,27 @@ describe("inline-sequence-edit (live canvas staging)", () => {
     });
     const afterDel = useWorkbenchStore.getState().constructs.find((c) => c.id === id)!;
     expect(afterDel.sequence.length).toBe(lenBefore);
+  });
+
+  it("appends pasted DNA into active insert/replace drafts and converts delete drafts into replace", () => {
+    const ins = applyPasteToDraft(
+      { mode: "insert", start: 6, end: 6, wrapsOrigin: false, sequence: "ATG" },
+      ">linker\n5'-gaa ttc-3'",
+      "dsDNA",
+    );
+    expect(ins?.mode).toBe("insert");
+    expect(ins?.sequence).toBe("ATGGAATTC");
+
+    const delToRep = applyPasteToDraft(
+      { mode: "delete", start: 3, end: 9, wrapsOrigin: false, sequence: "" },
+      "cccggg",
+      "dsDNA",
+    );
+    expect(delToRep?.mode).toBe("replace");
+    expect(delToRep?.sequence).toBe("CCCGGG");
+
+    // Non-DNA garbage leaves draft untouched
+    const unchanged = applyPasteToDraft(ins, "12345!!!", "dsDNA");
+    expect(unchanged?.sequence).toBe("ATGGAATTC");
   });
 });
