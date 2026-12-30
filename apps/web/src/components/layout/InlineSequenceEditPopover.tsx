@@ -11,7 +11,7 @@
  *   resizes while staging.
  */
 
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, X } from "lucide-react";
 import { type Construct, checkEditCdsImpact, reverseComplement } from "@pstash/bio-core";
@@ -29,6 +29,8 @@ interface InlineSequenceEditPopoverProps {
   theme: "dark" | "light";
   nudgeNonce?: number;
   getAnchorRect: () => SequenceCanvasAnchorRect | null;
+  /** Push-based subscription notified whenever SequenceCanvas scrolls or resizes. */
+  subscribeViewportChange?: (listener: () => void) => () => void;
   onPasteSequence: (rawText: string) => void;
   onConfirm: () => void;
   onCancel: () => void;
@@ -40,6 +42,7 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
   theme,
   nudgeNonce = 0,
   getAnchorRect,
+  subscribeViewportChange,
   onPasteSequence,
   onConfirm,
   onCancel,
@@ -64,29 +67,39 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
     return () => window.clearTimeout(id);
   }, [nudgeNonce]);
 
-  // Track leading base screen position smoothly across scroll / resize while staging
-  useEffect(() => {
-    let rafId = 0;
-    const sync = () => {
-      const next = getAnchorRect();
-      setAnchor((prev) => {
-        if (!next && !prev) return prev;
-        if (
-          prev &&
-          next &&
-          Math.abs(prev.x - next.x) < 0.5 &&
-          Math.abs(prev.y - next.y) < 0.5 &&
-          Math.abs(prev.height - next.height) < 0.5
-        ) {
-          return prev;
-        }
-        return next;
-      });
-      rafId = requestAnimationFrame(sync);
-    };
-    rafId = requestAnimationFrame(sync);
-    return () => cancelAnimationFrame(rafId);
+  const syncAnchor = useCallback(() => {
+    const next = getAnchorRect();
+    setAnchor((prev) => {
+      if (!next && !prev) return prev;
+      if (
+        prev &&
+        next &&
+        Math.abs(prev.x - next.x) < 0.5 &&
+        Math.abs(prev.y - next.y) < 0.5 &&
+        Math.abs(prev.height - next.height) < 0.5
+      ) {
+        return prev;
+      }
+      return next;
+    });
   }, [getAnchorRect]);
+
+  // Re-sync immediately when staged edit coordinates or construct layout change
+  useLayoutEffect(() => {
+    syncAnchor();
+  }, [syncAnchor, staged, construct]);
+
+  // Push-based anchor tracking via SequenceCanvas scroll/resize callback + window resize/scroll
+  useEffect(() => {
+    const unsub = subscribeViewportChange?.(syncAnchor);
+    window.addEventListener("resize", syncAnchor, { passive: true });
+    window.addEventListener("scroll", syncAnchor, { capture: true, passive: true });
+    return () => {
+      unsub?.();
+      window.removeEventListener("resize", syncAnchor);
+      window.removeEventListener("scroll", syncAnchor, true);
+    };
+  }, [subscribeViewportChange, syncAnchor]);
 
   useLayoutEffect(() => {
     const el = barRef.current;

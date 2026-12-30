@@ -96,6 +96,7 @@ import {
 import {
   DEFAULT_SEQUENCE_TRACKS,
   type FontPreset,
+  type SequenceBaseColorScheme,
   type SequenceTrackVisibility,
   UI_SCALE_ORDER,
   type UiScale,
@@ -650,6 +651,7 @@ interface PersistedPrefsSnapshot {
   colorBlindSafe?: boolean;
   sequenceGroupBases?: boolean;
   sequenceAdaptiveRowHeight?: boolean;
+  sequenceBaseColorScheme?: SequenceBaseColorScheme;
   defaultPolymerase?: PolymeraseId;
   primerHybridization?: Partial<PrimerHybridizationParams>;
   viewMode?: ViewMode;
@@ -937,6 +939,7 @@ function writePrefsNow(state: WorkbenchState): void {
       colorBlindSafe: state.colorBlindSafe,
       sequenceGroupBases: state.sequenceGroupBases,
       sequenceAdaptiveRowHeight: state.sequenceAdaptiveRowHeight,
+      sequenceBaseColorScheme: state.sequenceBaseColorScheme,
       defaultPolymerase: state.defaultPolymerase,
       primerHybridization: state.primerHybridization,
       viewMode: state.viewMode,
@@ -1326,6 +1329,8 @@ export interface WorkbenchState {
   colorBlindSafe: boolean;
   sequenceGroupBases: boolean;
   sequenceAdaptiveRowHeight: boolean;
+  sequenceBaseColorScheme: SequenceBaseColorScheme;
+  baseColorSchemeByConstruct: Record<string, SequenceBaseColorScheme>;
   publicationMode: boolean;
   lastSyncPulseAt: number;
   defaultPolymerase: PolymeraseId;
@@ -1442,6 +1447,8 @@ export interface WorkbenchState {
   setColorBlindSafe: (enabled: boolean) => void;
   setSequenceGroupBases: (enabled: boolean) => void;
   setSequenceAdaptiveRowHeight: (enabled: boolean) => void;
+  setSequenceBaseColorScheme: (scheme: SequenceBaseColorScheme) => void;
+  setConstructBaseColorScheme: (constructId: string, scheme: SequenceBaseColorScheme) => void;
   togglePublicationMode: () => void;
   setDefaultPolymerase: (pol: PolymeraseId) => void;
   setPrimerHybridization: (next: PrimerHybridizationParams) => void;
@@ -1735,6 +1742,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   colorBlindSafe: Boolean(persistedPrefs.colorBlindSafe),
   sequenceGroupBases: persistedPrefs.sequenceGroupBases !== false,
   sequenceAdaptiveRowHeight: persistedPrefs.sequenceAdaptiveRowHeight !== false,
+  sequenceBaseColorScheme:
+    persistedPrefs.sequenceBaseColorScheme === "monochrome" ||
+    persistedPrefs.sequenceBaseColorScheme === "fragment" ||
+    persistedPrefs.sequenceBaseColorScheme === "base"
+      ? persistedPrefs.sequenceBaseColorScheme
+      : "base",
+  baseColorSchemeByConstruct: {},
   publicationMode: false,
   lastSyncPulseAt: 0,
   defaultPolymerase:
@@ -1754,6 +1768,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     ...DEFAULT_SEQUENCE_TRACKS,
     groupBases: persistedPrefs.sequenceGroupBases !== false,
     adaptiveRowHeight: persistedPrefs.sequenceAdaptiveRowHeight !== false,
+    baseColorScheme:
+      persistedPrefs.sequenceBaseColorScheme === "monochrome" ||
+      persistedPrefs.sequenceBaseColorScheme === "fragment" ||
+      persistedPrefs.sequenceBaseColorScheme === "base"
+        ? persistedPrefs.sequenceBaseColorScheme
+        : "base",
   },
 
   customFeatures: Array.isArray(persistedDocs?.customFeatures)
@@ -2209,6 +2229,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       },
     }));
     writePrefsNow(get());
+  },
+
+  setSequenceBaseColorScheme: (sequenceBaseColorScheme) => {
+    set((state) => ({
+      sequenceBaseColorScheme,
+      sequenceTracks: {
+        ...state.sequenceTracks,
+        baseColorScheme: sequenceBaseColorScheme,
+      },
+    }));
+    writePrefsNow(get());
+  },
+
+  setConstructBaseColorScheme: (constructId, scheme) => {
+    set((state) => ({
+      baseColorSchemeByConstruct: {
+        ...state.baseColorSchemeByConstruct,
+        [constructId]: scheme,
+      },
+    }));
   },
 
   togglePublicationMode: () => {
@@ -4997,9 +5037,18 @@ if (typeof window !== "undefined") {
             typeof prefs.sequenceAdaptiveRowHeight === "boolean"
               ? prefs.sequenceAdaptiveRowHeight
               : prev.sequenceAdaptiveRowHeight,
+          sequenceBaseColorScheme:
+            prefs.sequenceBaseColorScheme === "monochrome" ||
+            prefs.sequenceBaseColorScheme === "fragment" ||
+            prefs.sequenceBaseColorScheme === "base"
+              ? prefs.sequenceBaseColorScheme
+              : prev.sequenceBaseColorScheme,
           sequenceTracks:
             typeof prefs.sequenceGroupBases === "boolean" ||
-            typeof prefs.sequenceAdaptiveRowHeight === "boolean"
+            typeof prefs.sequenceAdaptiveRowHeight === "boolean" ||
+            prefs.sequenceBaseColorScheme === "monochrome" ||
+            prefs.sequenceBaseColorScheme === "fragment" ||
+            prefs.sequenceBaseColorScheme === "base"
               ? {
                   ...prev.sequenceTracks,
                   ...(typeof prefs.sequenceGroupBases === "boolean"
@@ -5007,6 +5056,11 @@ if (typeof window !== "undefined") {
                     : {}),
                   ...(typeof prefs.sequenceAdaptiveRowHeight === "boolean"
                     ? { adaptiveRowHeight: prefs.sequenceAdaptiveRowHeight }
+                    : {}),
+                  ...(prefs.sequenceBaseColorScheme === "monochrome" ||
+                  prefs.sequenceBaseColorScheme === "fragment" ||
+                  prefs.sequenceBaseColorScheme === "base"
+                    ? { baseColorScheme: prefs.sequenceBaseColorScheme }
                     : {}),
                 }
               : prev.sequenceTracks,

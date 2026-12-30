@@ -880,7 +880,7 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                               ? "Vector primers are Flush (0 bp tail). Click to reset to 50% split overlap (or adjust individual primers below)."
                               : "Make Vector primers Flush (moves 100% of junction overlaps onto the insert primers)"
                           }
-                          className={`inline-flex items-center justify-center rounded-md border px-2 py-1 text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                          className={`inline-flex items-center justify-center rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                             vecFlushed
                               ? t.isDark
                                 ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
@@ -888,7 +888,7 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                               : t.pillIdle
                           }`}
                         >
-                          F
+                          Flush
                         </button>
                       );
                     })()}

@@ -13,6 +13,7 @@ import {
   Layers,
   Loader2,
   Moon,
+  Palette,
   Play,
   Plus,
   RefreshCw,
@@ -40,7 +41,11 @@ import {
   setAskExportDestination,
   useExportPrefs,
 } from "../../lib/file-export";
-import { FONT_PRESET_LIST, UI_SCALE_LIST } from "../../canvas";
+import {
+  FONT_PRESET_LIST,
+  type SequenceBaseColorScheme,
+  UI_SCALE_LIST,
+} from "../../canvas";
 import { APP_VERSION, formatPlatformLabel, openReleaseDownload } from "../../lib/update-checker";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
@@ -261,6 +266,8 @@ export const SettingsModal: React.FC = () => {
   const setSequenceGroupBases = useWorkbenchStore((s) => s.setSequenceGroupBases);
   const sequenceAdaptiveRowHeight = useWorkbenchStore((s) => s.sequenceAdaptiveRowHeight);
   const setSequenceAdaptiveRowHeight = useWorkbenchStore((s) => s.setSequenceAdaptiveRowHeight);
+  const sequenceBaseColorScheme = useWorkbenchStore((s) => s.sequenceBaseColorScheme);
+  const setSequenceBaseColorScheme = useWorkbenchStore((s) => s.setSequenceBaseColorScheme);
   const defaultPolymerase = useWorkbenchStore((s) => s.defaultPolymerase);
   const setDefaultPolymerase = useWorkbenchStore((s) => s.setDefaultPolymerase);
   const constructs = useWorkbenchStore((s) => s.constructs);
@@ -975,6 +982,65 @@ export const SettingsModal: React.FC = () => {
                             }`}
                           />
                         </button>
+                      </div>
+
+                      <div
+                        className={`p-3.5 rounded-xl border space-y-2.5 ${
+                          isDark
+                            ? "bg-[#1A1E2B]/50 border-white/[0.08]"
+                            : "bg-slate-50 border-slate-200"
+                        }`}
+                      >
+                        <div className="flex items-start gap-2.5">
+                          <Palette
+                            className={`w-4 h-4 mt-0.5 shrink-0 ${
+                              isDark ? "text-indigo-400" : "text-indigo-600"
+                            }`}
+                          />
+                          <div>
+                            <div className="text-xs font-semibold">
+                              Default base color scheme
+                            </div>
+                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Choose how DNA/RNA bases are colored by default. Freshly assembled constructs (Gibson, Golden Gate, etc.) automatically display their source fragment colors until switched in the sequence toolbar.
+                            </p>
+                          </div>
+                        </div>
+                        <div
+                          role="radiogroup"
+                          aria-label="Default sequence base color scheme"
+                          className="grid grid-cols-3 gap-1.5"
+                        >
+                          {(
+                            [
+                              { id: "base", label: "By Base (A/T/C/G)" },
+                              { id: "monochrome", label: "Monochrome" },
+                              { id: "fragment", label: "By Fragment" },
+                            ] as Array<{ id: SequenceBaseColorScheme; label: string }>
+                          ).map((opt) => {
+                            const active = sequenceBaseColorScheme === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                role="radio"
+                                aria-checked={active}
+                                onClick={() => setSequenceBaseColorScheme(opt.id)}
+                                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                                  active
+                                    ? isDark
+                                      ? "bg-indigo-500/20 border-indigo-400/50 text-indigo-200"
+                                      : "bg-indigo-50 border-indigo-300 text-indigo-800"
+                                    : isDark
+                                      ? "bg-white/[0.03] border-white/[0.08] text-slate-300 hover:bg-white/[0.06]"
+                                      : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   </div>

@@ -11,6 +11,7 @@ import type {
   CrisprGuide,
   Feature,
   FeatureSegment,
+  HistorySourceSpan,
   Primer,
   Topology,
 } from "../types/construct";
@@ -26,6 +27,46 @@ import { translateDna } from "./translation";
 
 function mod(n: number, m: number): number {
   return ((n % m) + m) % m;
+}
+
+/**
+ * Remaps `childStart`/`childEnd` on the construct's own latest assembly history node
+ * so fragment-origin base colors stay aligned after insert/delete/replace edits.
+ */
+function remapOwnHistorySourceSpans(
+  history: readonly CloningHistoryNode[],
+  constructId: string,
+  transform: (span: HistorySourceSpan) => { start: number; end: number } | null,
+): CloningHistoryNode[] | undefined {
+  let targetIdx = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const node = history[i];
+    if (!node.sourceSpans || node.sourceSpans.length === 0) continue;
+    const pid = node.parameters?.productId;
+    if (typeof pid === "string" && pid !== constructId) continue;
+    targetIdx = i;
+    break;
+  }
+  if (targetIdx < 0) return undefined;
+
+  const target = history[targetIdx];
+  const nextSpans: HistorySourceSpan[] = [];
+  for (const span of target.sourceSpans ?? []) {
+    const mapped = transform(span);
+    if (mapped && mapped.end > mapped.start) {
+      nextSpans.push({
+        ...span,
+        childStart: mapped.start,
+        childEnd: mapped.end,
+      });
+    }
+  }
+  const nextHistory = history.slice();
+  nextHistory[targetIdx] = {
+    ...target,
+    sourceSpans: nextSpans,
+  };
+  return nextHistory;
 }
 
 /**
@@ -267,12 +308,21 @@ export function insertSequence(
     };
   });
 
+  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
+    if (span.childEnd <= pos) return { start: span.childStart, end: span.childEnd };
+    if (span.childStart >= pos) {
+      return { start: span.childStart + insLen, end: span.childEnd + insLen };
+    }
+    return { start: span.childStart, end: span.childEnd + insLen };
+  });
+
   return {
     ...construct,
     sequence: newSeq,
     features,
     primers,
     alignments,
+    ...(history !== undefined ? { history } : {}),
     ...(crisprGuides !== undefined ? { crisprGuides } : {}),
     metadata: {
       ...construct.metadata,
@@ -472,12 +522,21 @@ export function deleteRange(construct: Construct, start: number, end: number): C
       })
     : undefined;
 
+  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) =>
+    adjustSegmentForLinearDelete(
+      { start: span.childStart, end: span.childEnd },
+      delStart,
+      delEnd,
+    ),
+  );
+
   return {
     ...construct,
     sequence: newSeq,
     features,
     primers,
     alignments,
+    ...(history !== undefined ? { history } : {}),
     ...(crisprGuides !== undefined ? { crisprGuides } : {}),
     metadata: {
       ...construct.metadata,
@@ -845,12 +904,30 @@ export function replaceRange(
       })
     : undefined;
 
+  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
+    if (span.childEnd <= repStart) return { start: span.childStart, end: span.childEnd };
+    if (span.childStart >= repEnd) {
+      return { start: span.childStart + delta, end: span.childEnd + delta };
+    }
+    if (span.childStart < repStart && span.childEnd > repEnd) {
+      return { start: span.childStart, end: span.childEnd + delta };
+    }
+    if (span.childStart < repStart && span.childEnd > repStart) {
+      return { start: span.childStart, end: repStart + insLen };
+    }
+    if (span.childStart < repEnd && span.childEnd > repEnd) {
+      return { start: repStart + insLen, end: span.childEnd + delta };
+    }
+    return null;
+  });
+
   return {
     ...construct,
     sequence: newSeq,
     features,
     primers,
     alignments,
+    ...(history !== undefined ? { history } : {}),
     ...(crisprGuides !== undefined ? { crisprGuides } : {}),
     metadata: {
       ...construct.metadata,

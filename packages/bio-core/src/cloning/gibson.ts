@@ -343,7 +343,7 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
       childStart: offset,
       childEnd: offset + ep.sequence.length,
       inverted: ep.reversed,
-      color: pickProvenanceColor(i),
+      color: ep.part.color ?? pickProvenanceColor(i),
     });
 
     const fwdTail = fwdTails[i];

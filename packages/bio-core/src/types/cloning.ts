@@ -16,6 +16,8 @@ export interface CloningPart {
   reverseComplement?: boolean;
   /** Optional explicit label used in history DAG and primer naming. */
   label?: string;
+  /** Optional hex color preserved into assembly provenance sourceSpans for fragment-colored display. */
+  color?: string;
 }
 
 export interface JunctionPreview {

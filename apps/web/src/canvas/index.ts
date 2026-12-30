@@ -5,6 +5,7 @@
 export * from "./theme";
 export * from "./geometry";
 export * from "./motion";
+export * from "./sequence-base-colors";
 
 export {
   CircularMapCanvas,

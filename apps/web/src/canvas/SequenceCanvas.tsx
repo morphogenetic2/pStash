@@ -99,6 +99,12 @@ import {
   TouchGestureController,
   createSyntheticContextMenuEvent,
 } from "./touch-gestures";
+import {
+  type FragmentColorSpan,
+  type SequenceBaseColorScheme,
+  extractConstructFragmentSpans,
+  findFragmentSpanAtBp,
+} from "./sequence-base-colors";
 
 export type TranslationTrackMode = "none" | "cds" | "frames_forward" | "frames_6";
 export type AminoAcidFormat = "1-letter" | "3-letter";
@@ -115,6 +121,7 @@ export interface SequenceTrackVisibility {
   alignments: boolean;
   groupBases: boolean;
   adaptiveRowHeight: boolean;
+  baseColorScheme: SequenceBaseColorScheme;
 }
 
 export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
@@ -129,6 +136,7 @@ export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
   alignments: true,
   groupBases: true,
   adaptiveRowHeight: true,
+  baseColorScheme: "base",
 };
 
 export interface SequenceCanvasContextHit {
@@ -189,6 +197,8 @@ export interface SequenceCanvasProps {
   onPrimerClick?: (primer: Primer) => void;
   onPrimerDoubleClick?: (primer: Primer) => void;
   onHoverPositionChange?: (bp: number | null) => void;
+  /** Push-based notification fired whenever scrollTop, canvas size, or total layout height changes. */
+  onViewportChange?: () => void;
   onContextMenuCanvas?: (
     e: React.MouseEvent<HTMLCanvasElement>,
     hit: SequenceCanvasContextHit | null
@@ -585,6 +595,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       onPrimerClick,
       onPrimerDoubleClick,
       onHoverPositionChange,
+      onViewportChange,
       onContextMenuCanvas,
     },
     ref
@@ -641,6 +652,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       seqLength: number;
     } | null>(null);
     const lastDatasetRangeRef = useRef<string>("");
+    const lastViewportSigRef = useRef<string>("");
 
     const featureHitsRef = useRef<RectHitTarget<Feature>[]>([]);
     const enzymeHitsRef = useRef<RectHitTarget<CutSite>[]>([]);
@@ -702,6 +714,14 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const seq = construct.sequence;
     const seqLength = seq.length;
     const activeAlignments = alignments ?? construct.alignments ?? [];
+    const fragmentColorSpans = useMemo<FragmentColorSpan[]>(
+      () => extractConstructFragmentSpans(construct, theme.mode),
+      [construct, theme.mode],
+    );
+    const monoComplementColor = useMemo(
+      () => withAlpha(theme.textPrimary, 0.72),
+      [theme.textPrimary],
+    );
 
     // Precompute CDS intervals for CDS-aligned translation mode (including circular origin boundary metadata!)
     const cdsIntervals = useMemo<CdsInterval[]>(
@@ -952,7 +972,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       }
 
       // 2. Optional secondary binding sites (5'-only or alternate 3' sites)
+      // Skip expensive whole-sequence primer re-scanning while an inline staged edit is active;
+      // primary attached primers stay live and secondary sites re-scan cleanly on commit.
+      const isStaging = Boolean(stagedEdit);
       if (
+        !isStaging &&
         primerHybridization &&
         construct.primers.length > 0 &&
         construct.primers.length <= 40
@@ -1058,7 +1082,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         forwardLaneCount: packedForward.laneCount,
         reverseLaneCount: packedReverse.laneCount,
       };
-    }, [construct, seq, seqLength, tracks.primers, primerHybridization]);
+    }, [construct, seq, seqLength, tracks.primers, primerHybridization, Boolean(stagedEdit)]);
 
     // Precompute sorted visible cut sites indexed for binary search per row (splits origin-wrapping recognition motifs!)
     const indexedCutSites = useMemo<IndexedCutSite[]>(() => {
@@ -1217,6 +1241,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       enzymePillPositions,
       activeAlignments,
       variantByPos,
+      fragmentColorSpans,
+      monoComplementColor,
       selectedFeatureId,
       searchHighlights,
       activeSearchIndex,
@@ -1234,6 +1260,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       onPrimerClick,
       onPrimerDoubleClick,
       onHoverPositionChange,
+      onViewportChange,
       onContextMenuCanvas,
     });
 
@@ -1251,6 +1278,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       enzymePillPositions,
       activeAlignments,
       variantByPos,
+      fragmentColorSpans,
+      monoComplementColor,
       selectedFeatureId,
       searchHighlights,
       activeSearchIndex,
@@ -1268,6 +1297,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       onPrimerClick,
       onPrimerDoubleClick,
       onHoverPositionChange,
+      onViewportChange,
       onContextMenuCanvas,
     };
 
@@ -1536,6 +1566,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           } else {
             sc.scrollTop = sc.targetScrollTop;
           }
+        }
+
+        // Push-based viewport change notification (scroll, zoom, resize, or row-layout shift)
+        const viewportSig = `${Math.round(sc.scrollTop * 2)}:${Math.round(width)}:${Math.round(height)}:${Math.round(totalHeight)}`;
+        if (viewportSig !== lastViewportSigRef.current) {
+          lastViewportSigRef.current = viewportSig;
+          p.onViewportChange?.();
         }
 
         // 600ms target row/base highlight pulse after scrollToPosition jump
@@ -1874,14 +1911,27 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           }
 
           // 4. Top Strand (5' -> 3') & Bottom Strand (3' -> 5') in crisp 13px monospace
-          // Uses precomputed `t.basesComplement` (0.85 opacity) — zero per-frame withAlpha() allocations!
+          // Supports per-base (A/T/C/G), monochrome, and assembly-fragment provenance coloring
+          // with precomputed complement colors — zero per-frame withAlpha() allocations!
           ctx.font = `600 13px ${t.fontMono}`;
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
           const topBaseMidY = rowTop + rm.topStrandY + 9.5;
           const botBaseMidY = rowTop + rm.bottomStrandY + 8.5;
+          const useFragmentColors =
+            p.tracks.baseColorScheme === "fragment" && p.fragmentColorSpans.length > 0;
+          const useMonochrome = p.tracks.baseColorScheme === "monochrome";
 
           // First pass: variant background cells + top strand bases
+          let topSpanIdx = 0;
+          if (useFragmentColors) {
+            while (
+              topSpanIdx < p.fragmentColorSpans.length &&
+              p.fragmentColorSpans[topSpanIdx].end <= rowStartBp
+            ) {
+              topSpanIdx++;
+            }
+          }
           for (let col = 0; col < rowLen; col++) {
             const bp = rowStartBp + col;
             const base = p.seq[bp].toUpperCase();
@@ -1893,20 +1943,62 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               ctx.fillRect(cx - m.charWidth / 2, rowTop + rm.topStrandY, m.charWidth, 18);
             }
 
-            ctx.fillStyle = t.bases[base as keyof typeof t.bases] ?? t.bases.N;
+            if (useMonochrome) {
+              ctx.fillStyle = t.textPrimary;
+            } else if (useFragmentColors) {
+              while (
+                topSpanIdx < p.fragmentColorSpans.length &&
+                p.fragmentColorSpans[topSpanIdx].end <= bp
+              ) {
+                topSpanIdx++;
+              }
+              const sp = p.fragmentColorSpans[topSpanIdx];
+              ctx.fillStyle =
+                sp && bp >= sp.start && bp < sp.end
+                  ? sp.topColor
+                  : t.bases[base as keyof typeof t.bases] ?? t.bases.N;
+            } else {
+              ctx.fillStyle = t.bases[base as keyof typeof t.bases] ?? t.bases.N;
+            }
             ctx.fillText(base, cx, topBaseMidY);
           }
 
-          // Second pass: complement strand (clean 0.85 precomputed colors, no fillStyle ping-pong)
+          // Second pass: complement strand (clean precomputed colors, no fillStyle ping-pong)
           if (p.tracks.complement) {
             ctx.font = `500 13px ${t.fontMono}`;
+            let botSpanIdx = 0;
+            if (useFragmentColors) {
+              while (
+                botSpanIdx < p.fragmentColorSpans.length &&
+                p.fragmentColorSpans[botSpanIdx].end <= rowStartBp
+              ) {
+                botSpanIdx++;
+              }
+            } else if (useMonochrome) {
+              ctx.fillStyle = p.monoComplementColor;
+            }
             for (let col = 0; col < rowLen; col++) {
               const bp = rowStartBp + col;
               const comp = complementBase(p.seq[bp]);
               const cx = bpToRowX(col) + m.charWidth / 2;
-              ctx.fillStyle =
-                t.basesComplement[comp as keyof typeof t.basesComplement] ??
-                t.basesComplement.N;
+              if (useFragmentColors) {
+                while (
+                  botSpanIdx < p.fragmentColorSpans.length &&
+                  p.fragmentColorSpans[botSpanIdx].end <= bp
+                ) {
+                  botSpanIdx++;
+                }
+                const sp = p.fragmentColorSpans[botSpanIdx];
+                ctx.fillStyle =
+                  sp && bp >= sp.start && bp < sp.end
+                    ? sp.bottomColor
+                    : t.basesComplement[comp as keyof typeof t.basesComplement] ??
+                      t.basesComplement.N;
+              } else if (!useMonochrome) {
+                ctx.fillStyle =
+                  t.basesComplement[comp as keyof typeof t.basesComplement] ??
+                  t.basesComplement.N;
+              }
               ctx.fillText(comp, cx, botBaseMidY);
             }
           }
@@ -1967,7 +2059,41 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
           // 5. Restriction Enzyme Cleavage Glyphs (binary-searched + row-wrapping split brackets + deduplicated pills!)
           if (p.tracks.enzymes && p.indexedCutSites.length > 0) {
-            let lastPillEndX = -Infinity;
+            const placedPills: Array<{ x1: number; x2: number; y: number }> = [];
+            const rowFwdPrimerBounds: Array<{ x1: number; x2: number; topY: number }> = [];
+            if (rm.forwardPrimerLaneCount > 0 && rm.enzymeHeight > 0) {
+              const rowFwdLaneMap = table.rowForwardPrimerLaneMaps[row];
+              for (const item of p.precomputedPrimers.items) {
+                if (item.strand !== 1) continue;
+                if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
+                const lane = rowFwdLaneMap ? rowFwdLaneMap.get(item.lane) : item.lane;
+                if (lane === undefined || lane >= rm.forwardPrimerLaneCount) continue;
+                const psCol = Math.max(0, item.start - rowStartBp);
+                const peCol = Math.min(rowLen, item.end - rowStartBp);
+                let fx1 = bpToRowX(psCol);
+                let fx2 = bpToRowX(Math.max(psCol, peCol - 1)) + m.charWidth;
+                if (item.tailLength > 0 && item.isStartSegment && item.start >= rowStartBp) {
+                  fx1 = Math.max(m.gutterWidth, fx1 - item.tailLength * m.charWidth - 10);
+                }
+                if (item.threePrimeTailLength > 0 && item.isEndSegment && item.end <= rowEndBp) {
+                  fx2 = Math.min(width - 16, fx2 + item.threePrimeTailLength * m.charWidth + 10);
+                }
+                const titlePadW = (item.primer.name.length + 4) * 6.5;
+                fx2 = Math.max(fx2, fx1 + titlePadW);
+                const laneTop = rowTop + rm.forwardPrimerY + lane * rm.primerLaneH;
+                rowFwdPrimerBounds.push({ x1: fx1 - 4, x2: fx2 + 4, topY: laneTop });
+              }
+            }
+            const defaultPillY = rowTop + rm.topStrandY - 21;
+            const resolvePillY = (x1: number, x2: number) => {
+              let y = defaultPillY;
+              for (const fp of rowFwdPrimerBounds) {
+                if (x2 > fp.x1 && x1 < fp.x2) {
+                  y = Math.min(y, Math.max(rowTop + rm.enzymeY + 2, fp.topY - 20));
+                }
+              }
+              return y;
+            };
             const startIdx = lowerBoundCutSites(p.indexedCutSites, rowStartBp);
             for (let idx = startIdx; idx < p.indexedCutSites.length; idx++) {
               const entry = p.indexedCutSites[idx];
@@ -2129,10 +2255,52 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 const label = isBlocked ? `${site.enzymeName}*` : site.enzymeName;
                 ctx.font = `${isUnique ? 600 : 500} 10.5px ${t.fontMono}`;
                 const pillW = ctx.measureText(label).width + 10;
-                const pillX = Math.max(m.gutterWidth, Math.max(lastPillEndX + 4, recX1));
-                const pillY = rowTop + rm.enzymeY + 2;
+                let pillX = Math.max(m.gutterWidth, recX1);
+                let pillY = resolvePillY(pillX, pillX + pillW);
+                for (let iter = 0; iter < 6; iter++) {
+                  let bumped = false;
+                  for (const prev of placedPills) {
+                    if (
+                      Math.abs(prev.y - pillY) < 16 &&
+                      pillX < prev.x2 + 4 &&
+                      pillX + pillW > prev.x1
+                    ) {
+                      pillX = prev.x2 + 4;
+                      bumped = true;
+                    }
+                  }
+                  const nextY = resolvePillY(pillX, pillX + pillW);
+                  if (nextY !== pillY) {
+                    pillY = nextY;
+                    bumped = true;
+                  }
+                  if (!bumped) break;
+                }
 
                 if (pillX + pillW <= width - 16) {
+                  // Subtle vertical dotted stem when lifted above a forward primer
+                  if (pillY + 16 < rowTop + rm.topStrandY - 7) {
+                    const rowRightX = bpToRowX(rowLen - 1) + m.charWidth;
+                    const cutAnchorX = topInRow
+                      ? site.topCut - rowStartBp < rowLen
+                        ? bpToRowX(site.topCut - rowStartBp)
+                        : rowRightX
+                      : recX1 + Math.min(m.charWidth * 0.5, (recX2 - recX1) * 0.5);
+                    const stemX = snapHairline(
+                      Math.max(pillX + 3, Math.min(pillX + pillW - 3, cutAnchorX)),
+                      dpr,
+                    );
+                    ctx.save();
+                    ctx.strokeStyle = withAlpha(strokeColor, isHovered ? 0.85 : 0.42);
+                    ctx.lineWidth = isHovered ? 1.4 : 1;
+                    ctx.setLineDash([2, 2]);
+                    ctx.beginPath();
+                    ctx.moveTo(stemX, pillY + 16);
+                    ctx.lineTo(stemX, rowTop + rm.topStrandY - 3);
+                    ctx.stroke();
+                    ctx.restore();
+                  }
+
                   traceRoundedRect(ctx, pillX, pillY, pillW, 16, 4);
                   ctx.fillStyle = withAlpha(
                     strokeColor,
@@ -2151,7 +2319,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                   ctx.textAlign = "left";
                   ctx.textBaseline = "middle";
                   ctx.fillText(label, pillX + 5, pillY + 8);
-                  lastPillEndX = pillX + pillW;
+                  placedPills.push({ x1: pillX, x2: pillX + pillW, y: pillY });
 
                   enzymeHits.push({
                     id: `${site.enzymeName}@${site.topCut}`,
@@ -3047,6 +3215,14 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             );
           } else if (hover.bp >= 0 && hover.bp < p.seqLength) {
             const base = p.seq[hover.bp].toUpperCase();
+            const fragSpan =
+              p.fragmentColorSpans.length > 0
+                ? findFragmentSpanAtBp(p.fragmentColorSpans, hover.bp)
+                : undefined;
+            const lines = [`5' ${base} / 3' ${complementBase(base)}`];
+            if (fragSpan) {
+              lines.push(`Fragment: ${fragSpan.parentName}`);
+            }
             drawCanvasTooltip(
               ctx,
               t,
@@ -3055,8 +3231,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               hover.x,
               hover.y,
               `Position ${(hover.bp + 1).toLocaleString()}`,
-              [`5' ${base} / 3' ${complementBase(base)}`],
-              t.bases[base as keyof typeof t.bases] ?? t.bases.N
+              lines,
+              fragSpan && p.tracks.baseColorScheme === "fragment"
+                ? fragSpan.topColor
+                : t.bases[base as keyof typeof t.bases] ?? t.bases.N
             );
           }
         }

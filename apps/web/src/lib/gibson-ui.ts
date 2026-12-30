@@ -192,6 +192,7 @@ export function resolveGibsonPartDraft(
       construct: customConstruct,
       reverseComplement: draft.reverseComplement,
       label: customConstruct.name,
+      color: draft.color,
     };
   }
 
@@ -221,13 +222,17 @@ export function resolveGibsonPartDraft(
       end: chosen.end,
       reverseComplement: draft.reverseComplement,
       label: `${construct.name}_${suffix}`,
+      color: draft.color,
     };
   }
 
   if (draft.featureId) {
     const feat = construct.features.find((f) => f.id === draft.featureId);
     if (feat) {
-      return resolveFeatureCloningPart(construct, feat, draft.reverseComplement);
+      return {
+        ...resolveFeatureCloningPart(construct, feat, draft.reverseComplement),
+        color: draft.color,
+      };
     }
   }
 
@@ -235,6 +240,7 @@ export function resolveGibsonPartDraft(
     construct,
     reverseComplement: draft.reverseComplement,
     label: draft.isVector ? `${construct.name}_vector` : construct.name,
+    color: draft.color,
   };
 }
 

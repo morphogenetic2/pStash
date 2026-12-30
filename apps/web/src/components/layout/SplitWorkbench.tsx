@@ -20,6 +20,7 @@ import {
   Loader2,
   Lock,
   Maximize2,
+  Palette,
   Plus,
   Redo2,
   RotateCw,
@@ -55,6 +56,9 @@ import {
   type SequenceCanvasHandle,
   type SequenceSelection,
   type TranslationTrackMode,
+  cycleBaseColorScheme,
+  hasAssemblyFragmentSpans,
+  resolveEffectiveBaseColorScheme,
 } from "../../canvas";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
@@ -104,6 +108,13 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const cursorBp = useWorkbenchStore((s) => s.cursorBp);
   const selectedFeatureId = useWorkbenchStore((s) => s.selectedFeatureId);
   const sequenceTracks = useWorkbenchStore((s) => s.sequenceTracks);
+  const sequenceBaseColorScheme = useWorkbenchStore((s) => s.sequenceBaseColorScheme);
+  const baseColorSchemeByConstruct = useWorkbenchStore(
+    (s) => s.baseColorSchemeByConstruct,
+  );
+  const setConstructBaseColorScheme = useWorkbenchStore(
+    (s) => s.setConstructBaseColorScheme,
+  );
   const pendingScrollBp = useWorkbenchStore((s) => s.pendingScrollBp);
   const verificationReports = useWorkbenchStore((s) => s.verificationReports);
   const publicationMode = useWorkbenchStore((s) => s.publicationMode);
@@ -252,13 +263,33 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     [showSeq, clearPendingScrollBp, requestScrollToBp],
   );
 
+  const constructHasFragments = useMemo(
+    () => hasAssemblyFragmentSpans(construct),
+    [construct],
+  );
+  const effectiveBaseColorScheme = useMemo(
+    () =>
+      resolveEffectiveBaseColorScheme(
+        sequenceBaseColorScheme,
+        construct ? baseColorSchemeByConstruct[construct.id] : undefined,
+        constructHasFragments,
+      ),
+    [
+      sequenceBaseColorScheme,
+      construct,
+      baseColorSchemeByConstruct,
+      constructHasFragments,
+    ],
+  );
+
   // Memoize effective sequence track config so SequenceCanvas doesn't churn draw/observers on every parent render
   const effectiveSequenceTracks = useMemo(
     () => ({
       ...sequenceTracks,
       uniqueCuttersOnly: sequenceTracks.uniqueCuttersOnly || uniqueCuttersOnly,
+      baseColorScheme: effectiveBaseColorScheme,
     }),
-    [sequenceTracks, uniqueCuttersOnly],
+    [sequenceTracks, uniqueCuttersOnly, effectiveBaseColorScheme],
   );
 
   // Live-reclassify attached alignment variants against both construct features and any manual selection translations
@@ -663,6 +694,21 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
       selection,
     ],
   );
+
+  const stagedAnchorSyncRef = useRef<(() => void) | null>(null);
+
+  const handleSequenceViewportChange = useCallback(() => {
+    stagedAnchorSyncRef.current?.();
+  }, []);
+
+  const subscribeStagedViewportChange = useCallback((listener: () => void) => {
+    stagedAnchorSyncRef.current = listener;
+    return () => {
+      if (stagedAnchorSyncRef.current === listener) {
+        stagedAnchorSyncRef.current = null;
+      }
+    };
+  }, []);
 
   const getStagedAnchorRect = useCallback(() => {
     if (!stagedPreview) return null;
@@ -1859,6 +1905,50 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
                   </button>
                 );
               })}
+
+              {construct.moleculeType !== "protein" && (() => {
+                const nextScheme = cycleBaseColorScheme(
+                  effectiveBaseColorScheme,
+                  constructHasFragments,
+                );
+                const schemeLabel =
+                  effectiveBaseColorScheme === "fragment"
+                    ? "Colors: Fragment"
+                    : effectiveBaseColorScheme === "monochrome"
+                      ? "Colors: Mono"
+                      : "Colors: Base";
+                const nextLabel =
+                  nextScheme === "fragment"
+                    ? "By Assembly Fragment"
+                    : nextScheme === "monochrome"
+                      ? "Monochrome"
+                      : "By Base (A/T/C/G)";
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setConstructBaseColorScheme(construct.id, nextScheme)
+                    }
+                    title={`Base color scheme: ${schemeLabel}. Click to switch to ${nextLabel}.`}
+                    className={`ml-0.5 px-1.5 py-0.5 rounded font-medium shrink-0 inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                      effectiveBaseColorScheme === "fragment"
+                        ? isDark
+                          ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"
+                          : "bg-emerald-50 text-emerald-800 border border-emerald-300"
+                        : effectiveBaseColorScheme === "monochrome"
+                          ? isDark
+                            ? "bg-white/[0.09] text-slate-100 border border-white/15"
+                            : "bg-slate-200/80 text-slate-900 border border-slate-300"
+                          : isDark
+                            ? "text-slate-300 hover:bg-white/[0.06] hover:text-slate-100"
+                            : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
+                    }`}
+                  >
+                    <Palette className="w-3 h-3" />
+                    <span>{schemeLabel}</span>
+                  </button>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
@@ -2005,6 +2095,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               onPrimerClick={handlePrimerClick}
               onPrimerDoubleClick={handlePrimerDoubleClick}
               onHoverPositionChange={setHoverBp}
+              onViewportChange={handleSequenceViewportChange}
               onContextMenuCanvas={(e, hit) => {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2030,6 +2121,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           theme={theme}
           nudgeNonce={stagedNudgeNonce}
           getAnchorRect={getStagedAnchorRect}
+          subscribeViewportChange={subscribeStagedViewportChange}
           onPasteSequence={handlePasteIntoStagedEdit}
           onConfirm={handleConfirmStagedEdit}
           onCancel={handleCancelStagedEdit}
