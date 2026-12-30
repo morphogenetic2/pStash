@@ -26,6 +26,8 @@ import {
   Radio,
   Redo2,
   RefreshCw,
+  RotateCcw,
+  Save,
   Send,
   Settings,
   Share2,
@@ -68,6 +70,17 @@ export const TitleBar: React.FC = () => {
   const openTabIds = useWorkbenchStore((s) => s.openTabIds);
   const activeConstructId = useWorkbenchStore((s) => s.activeConstructId);
   const dirtyConstructIds = useWorkbenchStore((s) => s.dirtyConstructIds);
+  const diskUnsavedIds = useWorkbenchStore((s) => s.diskUnsavedIds);
+  const diskSourcesByConstructId = useWorkbenchStore(
+    (s) => s.diskSourcesByConstructId,
+  );
+  const diskVaultMode = useWorkbenchStore((s) => s.diskVaultMode);
+  const saveConstructToDiskVault = useWorkbenchStore(
+    (s) => s.saveConstructToDiskVault,
+  );
+  const revertConstructFromDisk = useWorkbenchStore(
+    (s) => s.revertConstructFromDisk,
+  );
   const persistenceStatus = useWorkbenchStore((s) => s.persistenceStatus);
   const viewMode = useWorkbenchStore((s) => s.viewMode);
   const mapMode = useWorkbenchStore((s) => s.mapMode);
@@ -622,14 +635,22 @@ export const TitleBar: React.FC = () => {
                         size="xs"
                       />
                     )}
-                    {isDirty && (
+                    {diskUnsavedIds.includes(construct.id) ? (
                       <span
-                        title="Saving changes..."
-                        aria-label="Unsaved changes"
-                        className="text-[11px] font-bold text-indigo-400 shrink-0 leading-none"
-                      >
-                        *
-                      </span>
+                        title="Unsaved changes on disk — press Ctrl+S to save"
+                        aria-label="Unsaved disk changes"
+                        className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
+                      />
+                    ) : (
+                      isDirty && (
+                        <span
+                          title="Saving changes..."
+                          aria-label="Unsaved changes"
+                          className="text-[11px] font-bold text-indigo-400 shrink-0 leading-none"
+                        >
+                          *
+                        </span>
+                      )
                     )}
                   </button>
                 )}
@@ -801,6 +822,37 @@ export const TitleBar: React.FC = () => {
 
       {/* Right Controls */}
       <div className="flex items-center gap-1 shrink-0" data-no-drag>
+        {/* Explicit Save / Revert buttons for disk-backed constructs with unsaved edits */}
+        {activeConstruct &&
+          diskVaultMode &&
+          diskSourcesByConstructId[activeConstruct.id] &&
+          diskUnsavedIds.includes(activeConstruct.id) && (
+            <div className="flex items-center gap-1 mr-1">
+              <button
+                type="button"
+                onClick={() => void saveConstructToDiskVault(activeConstruct.id)}
+                title={`Save ${activeConstruct.name} back to disk (${formatShortcut("S", { mod: true })})`}
+                className="h-7 px-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void revertConstructFromDisk(activeConstruct.id)}
+                title={`Discard edits and reload ${activeConstruct.name} from disk`}
+                className={`h-7 px-2 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
+                  isDark
+                    ? "border-amber-400/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+                    : "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Revert</span>
+              </button>
+            </div>
+          )}
+
         {/* Undo / Redo */}
         <div className="flex items-center gap-0.5 mr-0.5">
           <button

@@ -89,6 +89,18 @@ import {
   type UpdateCheckResult,
 } from "../lib/update-checker";
 import {
+  type BrowserDirectoryHandleLike,
+  type DiskVaultEntry,
+  countConstructFilesInTree,
+  createBrowserDiskVaultAdapter,
+  createTauriDiskVaultAdapter,
+  ensureBrowserHandlePermission,
+  getActiveDiskVaultAdapter,
+  pickBrowserDirectoryHandle,
+  saveLastBrowserVaultHandle,
+  setActiveDiskVaultAdapter,
+} from "../lib/disk-vault";
+import {
   PET28A_EGFP_CONSTRUCT,
   PUC19_CONSTRUCT,
   PX330_CAS9_CONSTRUCT,
@@ -1401,6 +1413,11 @@ export interface WorkbenchState {
   loadedTracesByConstruct: Record<string, StoredVerificationEvidence>;
   vaultFolderPath: string | null;
   diskSourcesByConstructId: Record<string, VaultDiskSource>;
+  diskVaultMode: "browser" | "tauri" | null;
+  diskVaultName: string | null;
+  diskVaultTree: DiskVaultEntry[];
+  diskVaultLoading: boolean;
+  diskUnsavedIds: string[];
   pendingContigTraces: Ab1TraceData[];
   verifySubMode: "verify" | "contig";
 
@@ -1641,6 +1658,14 @@ export interface WorkbenchState {
   exportWorkspaceJson: () => void;
   setVaultFolderPath: (path: string | null) => void;
   openVaultFolder: (folderPath: string, invoke: TauriInvokeFn) => Promise<number>;
+  connectBrowserVaultFolder: (
+    existingHandle?: BrowserDirectoryHandleLike,
+  ) => Promise<boolean>;
+  refreshDiskVaultTree: () => Promise<void>;
+  disconnectDiskVault: () => void;
+  openDiskVaultFile: (relPath: string) => Promise<boolean>;
+  saveConstructToDiskVault: (constructId?: string) => Promise<boolean>;
+  revertConstructFromDisk: (constructId?: string) => Promise<boolean>;
   saveConstructToVault: (
     constructId?: string,
     invoke?: TauriInvokeFn | null,
@@ -1844,6 +1869,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   loadedTracesByConstruct: {},
   vaultFolderPath: loadSessionVaultFolderPath(),
   diskSourcesByConstructId: {},
+  diskVaultMode: null,
+  diskVaultName: null,
+  diskVaultTree: [],
+  diskVaultLoading: false,
+  diskUnsavedIds: [],
   pendingContigTraces: [],
   verifySubMode: "verify",
 
@@ -2597,6 +2627,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const dirtyConstructIds = state.dirtyConstructIds.includes(clean.id)
         ? state.dirtyConstructIds
         : [...state.dirtyConstructIds, clean.id];
+      const isDiskBacked = Boolean(state.diskSourcesByConstructId[clean.id]);
+      const diskUnsavedIds =
+        isDiskBacked && !state.diskUnsavedIds.includes(clean.id)
+          ? [...state.diskUnsavedIds, clean.id]
+          : state.diskUnsavedIds;
 
       // Invalidate bound verification reports & traces on substantive edits or explicit clearing
       const clearedVerification =
@@ -2629,6 +2664,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         undoStack: nextUndo,
         redoStack: [],
         dirtyConstructIds,
+        diskUnsavedIds,
         ...(prev.id === state.activeConstructId && state.cursorBp !== null
           ? { cursorBp: Math.min(state.cursorBp, stamped.sequence.length) }
           : {}),
@@ -2840,6 +2876,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const { [id]: _removedRev, ...constructRevisions } = state.constructRevisions;
       const { [id]: _removedDisk, ...diskSourcesByConstructId } =
         state.diskSourcesByConstructId;
+      const diskUnsavedIds = state.diskUnsavedIds.filter((d) => d !== id);
 
       return {
         constructs,
@@ -2852,6 +2889,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         verificationReports,
         loadedTracesByConstruct,
         diskSourcesByConstructId,
+        diskUnsavedIds,
         selection: null,
         cursorBp: null,
         selectedFeatureId: null,
@@ -3198,6 +3236,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const state = get();
     const active = state.constructs.find((c) => c.id === state.activeConstructId);
     if (!active) return false;
+
+    const activeAdapter = getActiveDiskVaultAdapter();
+    if (activeAdapter && state.diskSourcesByConstructId[active.id]) {
+      return state.saveConstructToDiskVault(active.id);
+    }
 
     const invokeFn = getTauriInvoke();
     if (invokeFn && state.vaultFolderPath) {
@@ -4275,8 +4318,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   openVaultFolder: async (folderPath, invoke) => {
     saveSessionVaultFolderPath(folderPath);
     activeVaultInvoke = invoke;
-    set({ vaultFolderPath: folderPath });
+    const tauriAdapter = createTauriDiskVaultAdapter(folderPath, invoke);
+    setActiveDiskVaultAdapter(tauriAdapter);
+    set({
+      vaultFolderPath: folderPath,
+      diskVaultMode: "tauri",
+      diskVaultName: tauriAdapter.rootName,
+      diskVaultLoading: true,
+    });
     try {
+      const tree = await tauriAdapter.scanTree();
+      set({ diskVaultTree: tree, diskVaultLoading: false });
       const entries = await invoke<
         Array<{
           name: string;
@@ -4430,6 +4482,290 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         description: err instanceof Error ? err.message : String(err),
       });
       return 0;
+    }
+  },
+
+  connectBrowserVaultFolder: async (existingHandle) => {
+    try {
+      const handle = existingHandle ?? (await pickBrowserDirectoryHandle());
+      if (!handle) return false;
+      const granted = await ensureBrowserHandlePermission(handle, "readwrite");
+      if (!granted) {
+        get().addToast({
+          kind: "warning",
+          title: "Folder permission denied",
+          description: `Grant read/write access to "${handle.name}" to browse and save plasmids.`,
+        });
+        return false;
+      }
+      const adapter = createBrowserDiskVaultAdapter(handle);
+      setActiveDiskVaultAdapter(adapter);
+      void saveLastBrowserVaultHandle(handle);
+      set({
+        diskVaultMode: "browser",
+        diskVaultName: handle.name,
+        diskVaultLoading: true,
+      });
+      const tree = await adapter.scanTree();
+      const fileCount = countConstructFilesInTree(tree);
+      set({
+        diskVaultTree: tree,
+        diskVaultLoading: false,
+      });
+      get().addToast({
+        kind: "success",
+        title: `Opened folder "${handle.name}"`,
+        description: `${fileCount} plasmid file${fileCount === 1 ? "" : "s"} found · Edits stay in memory until you press Save (Ctrl+S)`,
+      });
+      return true;
+    } catch (err) {
+      set({ diskVaultLoading: false });
+      get().addToast({
+        kind: "error",
+        title: "Could not open folder",
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  refreshDiskVaultTree: async () => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) return;
+    set({ diskVaultLoading: true });
+    try {
+      const tree = await adapter.scanTree();
+      set({ diskVaultTree: tree, diskVaultLoading: false });
+    } catch (err) {
+      set({ diskVaultLoading: false });
+      get().addToast({
+        kind: "error",
+        title: "Could not refresh folder",
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  disconnectDiskVault: () => {
+    setActiveDiskVaultAdapter(null);
+    set({
+      diskVaultMode: null,
+      diskVaultName: null,
+      diskVaultTree: [],
+      diskVaultLoading: false,
+    });
+  },
+
+  openDiskVaultFile: async (relPath) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) {
+      get().addToast({
+        kind: "warning",
+        title: "No folder connected",
+        description: "Open or reconnect your plasmid folder first.",
+      });
+      return false;
+    }
+
+    // If this exact file is already open in the workbench, focus its tab immediately
+    const state = get();
+    const existingEntry = Object.entries(state.diskSourcesByConstructId).find(
+      ([cid, src]) =>
+        src.path === relPath && state.constructs.some((c) => c.id === cid),
+    );
+    if (existingEntry) {
+      state.selectConstruct(existingEntry[0]);
+      return true;
+    }
+
+    try {
+      const bytes = await adapter.readFile(relPath);
+      const fileName = relPath.split("/").pop() || relPath;
+      const records = parseMultipleConstructs(bytes, fileName);
+      if (records.length === 0) {
+        get().addToast({
+          kind: "warning",
+          title: `No construct records found in ${fileName}`,
+        });
+        return false;
+      }
+
+      const reservedIds = new Set(get().constructs.map((c) => c.id));
+      const diskFormat = mapDiskPathToExportFormat(relPath);
+      const loaded: Construct[] = [];
+      const nextDiskSources: Record<string, VaultDiskSource> = {};
+
+      records.forEach((rawRec, recordIndex) => {
+        const clean = sanitizeConstruct(rawRec);
+        if (!clean) return;
+        clean.id = allocateUniqueId(clean.id, reservedIds);
+        loaded.push(clean);
+        nextDiskSources[clean.id] = {
+          path: relPath,
+          format: diskFormat,
+          recordIndex,
+          recordName: clean.name,
+        };
+      });
+
+      if (loaded.length === 0) return false;
+      get().addConstructsBatch(loaded);
+      const loadedIds = new Set(loaded.map((c) => c.id));
+      set((prev) => ({
+        diskSourcesByConstructId: {
+          ...prev.diskSourcesByConstructId,
+          ...nextDiskSources,
+        },
+        diskUnsavedIds: prev.diskUnsavedIds.filter((id) => !loadedIds.has(id)),
+      }));
+      get().selectConstruct(loaded[0].id);
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not open ${relPath}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  saveConstructToDiskVault: async (constructId) => {
+    const state = get();
+    const targetId = constructId ?? state.activeConstructId;
+    const target = targetId
+      ? state.constructs.find((c) => c.id === targetId)
+      : null;
+    if (!target) return false;
+
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) {
+      get().addToast({
+        kind: "warning",
+        title: "No disk folder connected",
+        description: "Open or reconnect a folder in the Vault sidebar first.",
+      });
+      return false;
+    }
+
+    const existingSource = state.diskSourcesByConstructId[target.id];
+    const source: VaultDiskSource = existingSource ?? {
+      path: `${sanitizeFileName(target.name)}.pstash.json`,
+      format: "pstash",
+      recordIndex: 0,
+      recordName: target.name,
+    };
+
+    try {
+      let existingBytes: Uint8Array | null = null;
+      if (
+        source.format === "genbank" ||
+        source.format === "ape" ||
+        source.format === "fasta" ||
+        source.format === "embl" ||
+        source.format === "gff3"
+      ) {
+        try {
+          existingBytes = await adapter.readFile(source.path);
+        } catch {
+          existingBytes = null;
+        }
+      }
+
+      const { payload, sidecar, recordCount, redirectedFeaturesToSidecar } =
+        spliceConstructIntoMultiRecordPayload(existingBytes, target, source);
+
+      await adapter.writeFile(source.path, payload);
+      if (sidecar) {
+        await adapter.writeFile(sidecar.path, sidecar.text);
+      }
+
+      set((prev) => ({
+        dirtyConstructIds: prev.dirtyConstructIds.filter((d) => d !== target.id),
+        diskUnsavedIds: prev.diskUnsavedIds.filter((d) => d !== target.id),
+        diskSourcesByConstructId: {
+          ...prev.diskSourcesByConstructId,
+          [target.id]: { ...source, recordName: target.name },
+        },
+      }));
+
+      if (!existingSource) {
+        void get().refreshDiskVaultTree();
+      }
+
+      get().addToast({
+        kind: "success",
+        title: redirectedFeaturesToSidecar
+          ? `Saved ${target.name} + feature sidecar (.pstash.json)`
+          : recordCount > 1
+            ? `Saved ${target.name} (preserved ${recordCount} records)`
+            : `Saved ${target.name} to disk`,
+        description: source.path,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Failed to save ${target.name} to disk`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  revertConstructFromDisk: async (constructId) => {
+    const state = get();
+    const targetId = constructId ?? state.activeConstructId;
+    const target = targetId
+      ? state.constructs.find((c) => c.id === targetId)
+      : null;
+    if (!target) return false;
+
+    const source = state.diskSourcesByConstructId[target.id];
+    const adapter = getActiveDiskVaultAdapter();
+    if (!source || !adapter) {
+      get().addToast({
+        kind: "warning",
+        title: "Cannot revert from disk",
+        description: "This construct is not linked to an open disk folder.",
+      });
+      return false;
+    }
+
+    try {
+      const bytes = await adapter.readFile(source.path);
+      const fileName = source.path.split("/").pop() || source.path;
+      const records = parseMultipleConstructs(bytes, fileName);
+      if (records.length === 0) {
+        throw new Error(`No construct records found in ${fileName}`);
+      }
+      const matched =
+        records[source.recordIndex] ??
+        records.find((r) => r.name === source.recordName) ??
+        records[0];
+      const clean = sanitizeConstruct({ ...matched, id: target.id });
+      if (!clean) {
+        throw new Error("Parsed construct failed validation");
+      }
+
+      // Use updateConstruct so even an accidental Revert can be undone with Ctrl+Z!
+      get().updateConstruct(clean, `Revert ${target.name} from disk`);
+      set((prev) => ({
+        diskUnsavedIds: prev.diskUnsavedIds.filter((d) => d !== target.id),
+      }));
+      get().addToast({
+        kind: "info",
+        title: `Reverted ${target.name} from disk`,
+        description: `${source.path} · Press Ctrl+Z if you want your edits back`,
+      });
+      return true;
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not revert ${target.name}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
     }
   },
 

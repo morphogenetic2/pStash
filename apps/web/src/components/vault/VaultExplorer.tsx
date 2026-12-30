@@ -29,6 +29,13 @@ import {
   resolveVerificationStatus,
 } from "./types";
 import { getRailTheme } from "./themeClasses";
+import { DiskFolderTree } from "./DiskFolderTree";
+import {
+  type BrowserDirectoryHandleLike,
+  loadLastBrowserVaultHandle,
+  supportsBrowserDirectoryPicker,
+} from "../../lib/disk-vault";
+import { useWorkbenchStore } from "../../store/workbench-store";
 import {
   ContextMenu,
   type ContextMenuItem,
@@ -207,6 +214,16 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   onSaveConstructToDisk,
 }) => {
   const t = getRailTheme(theme);
+  const diskVaultMode = useWorkbenchStore((s) => s.diskVaultMode);
+  const diskVaultName = useWorkbenchStore((s) => s.diskVaultName);
+  const connectBrowserVaultFolder = useWorkbenchStore(
+    (s) => s.connectBrowserVaultFolder,
+  );
+  const [vaultViewMode, setVaultViewMode] = useState<"folder" | "scratchpad">(
+    diskVaultMode ? "folder" : "scratchpad",
+  );
+  const [savedHandle, setSavedHandle] =
+    useState<BrowserDirectoryHandleLike | null>(null);
   const [query, setQuery] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [openExportId, setOpenExportId] = useState<string | null>(null);
@@ -223,6 +240,38 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  // Auto-switch sidebar to Folder tree whenever a disk vault connects (and back when disconnected)
+  useEffect(() => {
+    if (diskVaultMode) {
+      setVaultViewMode("folder");
+    } else {
+      setVaultViewMode("scratchpad");
+    }
+  }, [diskVaultMode]);
+
+  // Check IndexedDB for previously opened browser folder handle to offer 1-click Reconnect
+  useEffect(() => {
+    if (diskVaultMode || !supportsBrowserDirectoryPicker()) return;
+    let cancelled = false;
+    void loadLastBrowserVaultHandle().then((handle) => {
+      if (!cancelled && handle) {
+        setSavedHandle(handle);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [diskVaultMode]);
+
+  const canOpenFolder = Boolean(onOpenVaultFolder) || supportsBrowserDirectoryPicker();
+  const handleOpenFolderClick = () => {
+    if (onOpenVaultFolder) {
+      onOpenVaultFolder();
+    } else {
+      void connectBrowserVaultFolder();
+    }
+  };
 
   // Close export popover / delete confirm on outside click or Escape
   useEffect(() => {
@@ -512,19 +561,86 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
             <Upload className="h-3.5 w-3.5" />
             <span>Import File</span>
           </button>
-          {onOpenVaultFolder && (
+          {canOpenFolder && (
             <button
               type="button"
-              onClick={onOpenVaultFolder}
-              title={vaultFolderPath ? `Vault folder: ${vaultFolderPath}` : "Open Vault Folder..."}
-              aria-label="Open Vault Folder"
-              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${t.buttonSecondary}`}
+              onClick={handleOpenFolderClick}
+              title={
+                diskVaultName
+                  ? `Connected folder: ${diskVaultName} (click to switch)`
+                  : vaultFolderPath
+                    ? `Vault folder: ${vaultFolderPath}`
+                    : "Open Plasmid Folder from Disk..."
+              }
+              aria-label="Open Plasmid Folder from Disk"
+              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                diskVaultMode
+                  ? t.isDark
+                    ? "bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30"
+                    : "bg-emerald-50 border border-emerald-300 text-emerald-800 hover:bg-emerald-100"
+                  : t.buttonSecondary
+              }`}
             >
               <FolderOpen className="h-3.5 w-3.5" />
             </button>
           )}
         </div>
-        {vaultFolderPath && (
+
+        {/* 1-Click Reconnect banner for previously opened local browser folder */}
+        {!diskVaultMode && savedHandle && (
+          <div
+            className={`flex items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-[11px] ${
+              t.isDark
+                ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-200"
+                : "border-emerald-300 bg-emerald-50 text-emerald-900"
+            }`}
+          >
+            <span className="truncate font-medium" title={`Reconnect folder "${savedHandle.name}"`}>
+              Folder: {savedHandle.name}
+            </span>
+            <button
+              type="button"
+              onClick={() => void connectBrowserVaultFolder(savedHandle)}
+              className="shrink-0 rounded px-2 py-0.5 text-[10.5px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+            >
+              Reconnect
+            </button>
+          </div>
+        )}
+
+        {/* Switch between Disk Folder Project Tree and Browser Scratchpad */}
+        {diskVaultMode && (
+          <div
+            className={`grid grid-cols-2 gap-1 rounded-lg p-0.5 text-[11px] font-medium ${t.segmentedTrack}`}
+          >
+            <button
+              type="button"
+              onClick={() => setVaultViewMode("folder")}
+              className={`rounded-md px-2 py-1 flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                vaultViewMode === "folder" ? t.segmentedActive : t.segmentedInactive
+              }`}
+            >
+              <FolderOpen className="w-3 h-3 shrink-0" />
+              <span className="truncate">Folder</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setVaultViewMode("scratchpad")}
+              className={`rounded-md px-2 py-1 flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                vaultViewMode === "scratchpad"
+                  ? t.segmentedActive
+                  : t.segmentedInactive
+              }`}
+            >
+              <span>Scratchpad</span>
+              <span className="font-mono text-[10px] opacity-75">
+                ({constructs.length})
+              </span>
+            </button>
+          </div>
+        )}
+
+        {vaultFolderPath && !diskVaultMode && (
           <div
             className={`flex items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[10.5px] font-mono ${
               t.isDark
@@ -548,6 +664,8 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
           </div>
         )}
 
+        {vaultViewMode === "scratchpad" && (
+          <>
         <button
           type="button"
           onClick={onOpenMigrationWizard}
@@ -642,8 +760,17 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
             </span>
           </div>
         )}
+          </>
+        )}
       </div>
 
+      {diskVaultMode && vaultViewMode === "folder" ? (
+        <DiskFolderTree
+          theme={theme}
+          onOpenOtherFolder={handleOpenFolderClick}
+        />
+      ) : (
+      <>
       {/* Construct List (Valid ARIA list without nested interactive controls inside role="option") */}
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2">
         {constructs.length === 0 ? (
@@ -977,6 +1104,8 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
         <span>Drop .dna, .gb, .ape, .ab1, .zip</span>
         <span className="font-mono tabular-nums">16 formats</span>
       </div>
+      </>
+      )}
 
       {/* Full-Panel Multi-Format Drag-and-Drop Overlay */}
       {isDragging && (
