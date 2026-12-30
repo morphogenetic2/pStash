@@ -1065,6 +1065,46 @@ export function pixelXToCol(
   return Math.max(0, Math.min(basesPerRow - 1, groupIdx * groupSize + colInGroup));
 }
 
+/**
+ * Maps a pointer X coordinate on a sequence row to an inter-base boundary `[rowStart, rowStart + rowLen]`
+ * using full-base-coverage semantics: a base is ONLY included in the selection once the drag cursor
+ * has passed completely across that base (never prematurely selecting the base currently under the cursor).
+ */
+export function pixelXToFullCoverBoundary(
+  px: number,
+  rowStart: number,
+  rowLen: number,
+  anchorBoundary: number,
+  gutterWidth: number,
+  charWidth: number,
+  basesPerRow: number,
+  groupSize = 10,
+  groupGapPx = 6
+): number {
+  if (rowLen <= 0) return rowStart;
+  const firstLeftX = colToPixelX(0, gutterWidth, charWidth, groupSize, groupGapPx);
+  if (px <= firstLeftX) return rowStart;
+  const lastRightX =
+    colToPixelX(rowLen - 1, gutterWidth, charWidth, groupSize, groupGapPx) + charWidth;
+  if (px >= lastRightX) return rowStart + rowLen;
+
+  const col = Math.min(
+    rowLen - 1,
+    pixelXToCol(px, gutterWidth, charWidth, basesPerRow, groupSize, groupGapPx)
+  );
+  const baseLeftX = colToPixelX(col, gutterWidth, charWidth, groupSize, groupGapPx);
+  const baseRightX = baseLeftX + charWidth;
+  const bp = rowStart + col;
+
+  // Inside an inter-group gap immediately after `col` -> cursor has completely cleared `col`
+  if (px >= baseRightX) {
+    return bp + 1;
+  }
+
+  // Cursor is directly over base `bp`: exclude `bp` until cursor crosses its far edge
+  return bp >= anchorBoundary ? bp : bp + 1;
+}
+
 // ---------------------------------------------------------------------------
 // Hit-Testing Helpers
 // ---------------------------------------------------------------------------

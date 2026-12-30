@@ -70,6 +70,7 @@ import {
   normalizeCircularRange,
   packIntervalsIntoLanes,
   pixelXToCol,
+  pixelXToFullCoverBoundary,
   reverseComplement,
   rowColToBp,
   translateCodon,
@@ -103,7 +104,6 @@ import {
   type FragmentColorSpan,
   type SequenceBaseColorScheme,
   extractConstructFragmentSpans,
-  findFragmentSpanAtBp,
 } from "./sequence-base-colors";
 
 export type TranslationTrackMode = "none" | "cds" | "frames_forward" | "frames_6";
@@ -240,9 +240,11 @@ interface CodonHitData {
 }
 
 interface DragState {
-  mode: "none" | "select" | "scrollbar";
+  mode: "none" | "select" | "resize_start" | "resize_end" | "scrollbar";
   anchorBp: number;
+  wrapsOrigin?: boolean;
   codonAnchor?: CodonHitData;
+  startPointerX?: number;
   scrollbarStartY: number;
   scrollbarStartTop: number;
   lastPointerX: number;
@@ -261,6 +263,8 @@ function snapBpToCodonStart(bp: number, phase: number, seqLength: number): numbe
 
 interface HoverInfo {
   bp: number;
+  boundaryBp: number;
+  row: number;
   x: number;
   y: number;
   feature?: Feature;
@@ -676,6 +680,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     const enzymeHitsRef = useRef<RectHitTarget<CutSite>[]>([]);
     const primerHitsRef = useRef<RectHitTarget<PrecomputedPrimer>[]>([]);
     const codonHitsRef = useRef<RectHitTarget<CodonHitData>[]>([]);
+    const selectionHandleHitsRef = useRef<RectHitTarget<"start" | "end">[]>([]);
+    const hoveredSelectionHandleRef = useRef<"start" | "end" | null>(null);
     const scrollbarThumbRef = useRef<{
       x: number;
       y: number;
@@ -706,7 +712,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     }, [getLogicalSize]);
 
     useEffect(() => {
-      if (dragRef.current.mode !== "select") {
+      if (
+        dragRef.current.mode !== "select" &&
+        dragRef.current.mode !== "resize_start" &&
+        dragRef.current.mode !== "resize_end"
+      ) {
         const prev = activeSelectionRef.current;
         activeSelectionRef.current = selection;
         if (!selection) {
@@ -1457,6 +1467,33 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       [getLogicalSize, getRowLayoutTable]
     );
 
+    const pointToDragBoundary = useCallback(
+      (x: number, y: number, anchorBoundary: number): number => {
+        const len = propsRef.current.seqLength;
+        if (len <= 0) return 0;
+        const { width } = getLogicalSize();
+        const table = getRowLayoutTable(width);
+        const m = table.baseMetrics;
+        const basesPerRow = table.basesPerRow;
+        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
+        const rowStart = row * basesPerRow;
+        if (rowStart >= len) return len;
+        const rowLen = Math.min(basesPerRow, len - rowStart);
+        return pixelXToFullCoverBoundary(
+          x,
+          rowStart,
+          rowLen,
+          anchorBoundary,
+          m.gutterWidth,
+          m.charWidth,
+          basesPerRow,
+          m.groupSize,
+          m.groupGapPx
+        );
+      },
+      [getLogicalSize, getRowLayoutTable]
+    );
+
     const ensureBpVisible = useCallback(
       (bp: number) => {
         const { width, height } = getLogicalSize();
@@ -1518,9 +1555,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const sc = scrollRef.current;
         let needsAnotherFrame = false;
 
-        // Drag-selection edge auto-scroll
+        // Drag-selection / selection-handle resize edge auto-scroll
         const drag = dragRef.current;
-        if (drag.mode === "select" && drag.moved && maxScroll > 0) {
+        const isSelectionDrag =
+          (drag.mode === "select" && drag.moved) ||
+          drag.mode === "resize_start" ||
+          drag.mode === "resize_end";
+        if (isSelectionDrag && maxScroll > 0) {
           const edgeZone = 30;
           let autoVel = 0;
           if (drag.lastPointerY < edgeZone) {
@@ -1535,14 +1576,48 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             const nextTop = Math.max(0, Math.min(maxScroll, sc.scrollTop + autoVel * dt));
             sc.scrollTop = nextTop;
             sc.targetScrollTop = nextTop;
-            const curBp = pointToBp(drag.lastPointerX, drag.lastPointerY);
-            const s = Math.min(drag.anchorBp, curBp);
-            const en = Math.min(p.seqLength, Math.max(drag.anchorBp, curBp) + 1);
             const prevSel = activeSelectionRef.current;
-            const nextSel: SequenceSelection = { start: s, end: en, wrapsOrigin: false };
+            let nextSel: SequenceSelection | null = null;
+            if (drag.mode === "resize_start" || drag.mode === "resize_end") {
+              const boundBp = pointToCaretBp(drag.lastPointerX, drag.lastPointerY);
+              if (drag.wrapsOrigin) {
+                if (drag.mode === "resize_start") {
+                  const s = Math.max(0, Math.min(p.seqLength - 1, boundBp));
+                  const en = drag.anchorBp;
+                  if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
+                } else {
+                  const s = drag.anchorBp;
+                  const en = Math.max(1, Math.min(p.seqLength, boundBp));
+                  if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
+                }
+              } else if (boundBp !== drag.anchorBp) {
+                nextSel = {
+                  start: Math.min(drag.anchorBp, boundBp),
+                  end: Math.max(drag.anchorBp, boundBp),
+                  wrapsOrigin: false,
+                };
+              }
+            } else {
+              const curBoundary = pointToDragBoundary(
+                drag.lastPointerX,
+                drag.lastPointerY,
+                drag.anchorBp,
+              );
+              if (curBoundary !== drag.anchorBp) {
+                nextSel = {
+                  start: Math.min(drag.anchorBp, curBoundary),
+                  end: Math.max(drag.anchorBp, curBoundary),
+                  wrapsOrigin: false,
+                };
+              }
+            }
             const selChanged =
-              !prevSel || prevSel.start !== nextSel.start || prevSel.end !== nextSel.end;
-            if (selChanged) {
+              nextSel !== null &&
+              (!prevSel ||
+                prevSel.start !== nextSel.start ||
+                prevSel.end !== nextSel.end ||
+                Boolean(prevSel.wrapsOrigin) !== Boolean(nextSel.wrapsOrigin));
+            if (selChanged && nextSel) {
               activeSelectionRef.current = nextSel;
               emitThrottledSelection(nextSel, false);
             }
@@ -1703,6 +1778,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           });
         }
         const selIntervals: Array<[number, number]> = [];
+        let selStartBp: number | null = null;
+        let selEndBp: number | null = null;
         if (sel) {
           const norm = normalizeCircularRange(
             sel.start,
@@ -1712,6 +1789,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             sel.wrapsOrigin
           );
           if (norm.length > 0) {
+            selStartBp = norm.start;
+            selEndBp = norm.end;
             if (norm.wrapsOrigin) {
               selIntervals.push([norm.start, p.seqLength], [0, norm.end]);
             } else {
@@ -1742,6 +1821,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const enzymeHits: RectHitTarget<CutSite>[] = [];
         const primerHits: RectHitTarget<PrecomputedPrimer>[] = [];
         const codonHits: RectHitTarget<CodonHitData>[] = [];
+        const selectionHandleHits: RectHitTarget<"start" | "end">[] = [];
 
         const bpToRowX = (col: number) =>
           colToPixelX(col, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx);
@@ -1806,6 +1886,32 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             );
           }
 
+          // 0b. SnapGene/Benchling-style full-row high-contrast selection highlight band
+          // Drawn behind rulers, enzymes, primers, DNA, AA translation, features, and reads
+          if (selIntervals.length > 0) {
+            const bandTop = rowTop + 2;
+            const bandH = Math.max(20, rm.rowHeight - 4);
+            const bandFill =
+              t.mode === "dark"
+                ? "rgba(251, 191, 36, 0.22)"
+                : "rgba(251, 191, 36, 0.34)";
+            const bandEdge =
+              t.mode === "dark"
+                ? "rgba(251, 191, 36, 0.45)"
+                : "rgba(217, 119, 6, 0.45)";
+            for (const [is, ie] of selIntervals) {
+              const os = Math.max(rowStartBp, is);
+              const oe = Math.min(rowEndBp, ie);
+              if (oe <= os) continue;
+              const x1 = bpToRowX(os - rowStartBp);
+              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth;
+              ctx.fillStyle = bandFill;
+              ctx.fillRect(x1, bandTop, x2 - x1, bandH);
+              ctx.fillStyle = bandEdge;
+              ctx.fillRect(x1, bandTop, x2 - x1, 1.5);
+            }
+          }
+
           // 1. Coordinate ruler ticks every 10 bp
           if (p.tracks.indices) {
             ctx.font = `400 10.5px ${t.fontMono}`;
@@ -1849,23 +1955,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             }
           }
 
-          // 2. Selection highlight across bases in this row (O(1) interval intersection!)
-          if (selIntervals.length > 0) {
-            const bandTop = rowTop + rm.topStrandY - 1;
-            const bandH = p.tracks.complement ? 36 : 19;
-            for (const [is, ie] of selIntervals) {
-              const os = Math.max(rowStartBp, is);
-              const oe = Math.min(rowEndBp, ie);
-              if (oe <= os) continue;
-              const x1 = bpToRowX(os - rowStartBp);
-              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth;
-              ctx.fillStyle = t.selectionFill;
-              ctx.fillRect(x1, bandTop, x2 - x1, bandH);
-              ctx.fillStyle = t.selectionStroke;
-              ctx.fillRect(x1, bandTop, x2 - x1, 1.5);
-            }
-          }
-
           // 2b. Inline staged-edit background tint (emerald/amber box for insert/replace, rose tint for delete)
           if (stagedIntervals.length > 0 && p.stagedEdit) {
             const bandTop = rowTop + rm.topStrandY - 2;
@@ -1906,26 +1995,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               m.charWidth,
               p.tracks.complement ? 36 : 19
             );
-          }
-
-          // 3b. Direct Edit blinking vertical insertion caret
-          if (p.directEditMode && p.cursorBp !== null && !sel && caretBlinkVisibleRef.current) {
-            const caretBp = Math.max(0, Math.min(p.seqLength, p.cursorBp));
-            let caretX: number | null = null;
-            if (caretBp < p.seqLength && caretBp >= rowStartBp && caretBp < rowEndBp) {
-              caretX = bpToRowX(caretBp - rowStartBp) - 1;
-            } else if (caretBp === p.seqLength && row === totalRows - 1 && rowLen > 0) {
-              caretX = bpToRowX(rowLen - 1) + m.charWidth - 0.5;
-            }
-            if (caretX !== null) {
-              ctx.fillStyle = t.selectionStroke;
-              ctx.fillRect(
-                caretX,
-                rowTop + rm.topStrandY - 2,
-                2,
-                p.tracks.complement ? 38 : 20
-              );
-            }
           }
 
           // 4. Top Strand (5' -> 3') & Bottom Strand (3' -> 5') in crisp 13px monospace
@@ -3078,12 +3147,148 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               }
             });
           }
+
+          // 9b. SnapGene/Benchling full-row vertical selection boundary rails & draggable triangle handle caps
+          if (selIntervals.length > 0) {
+            const railTop = rowTop + 2;
+            const railBot = rowTop + rm.rowHeight - 2;
+            const railH = Math.max(20, railBot - railTop);
+            const drawSelectionEdge = (edgeX: number, kind: "start" | "end") => {
+              const sx = snapHairline(edgeX, dpr);
+              const activeHandle =
+                dragRef.current.mode === (kind === "start" ? "resize_start" : "resize_end") ||
+                hoveredSelectionHandleRef.current === kind;
+              const railColor =
+                t.mode === "dark"
+                  ? activeHandle
+                    ? "#FDE047"
+                    : "#FBBF24"
+                  : activeHandle
+                    ? "#D97706"
+                    : "#0F172A";
+
+              ctx.save();
+              ctx.strokeStyle = railColor;
+              ctx.lineWidth = activeHandle ? 2.5 : 1.75;
+              ctx.beginPath();
+              ctx.moveTo(sx, railTop);
+              ctx.lineTo(sx, railBot);
+              ctx.stroke();
+
+              // Crisp downward triangle cap (▼) at top of boundary rail
+              const halfW = activeHandle ? 6 : 5;
+              const triH = activeHandle ? 7.5 : 6.5;
+              ctx.fillStyle = railColor;
+              ctx.beginPath();
+              ctx.moveTo(sx - halfW, railTop);
+              ctx.lineTo(sx + halfW, railTop);
+              ctx.lineTo(sx, railTop + triH);
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+
+              selectionHandleHits.push({
+                id: `sel-handle-${kind}-${row}`,
+                x: sx - 7,
+                y: railTop,
+                width: 14,
+                height: railH,
+                data: kind,
+              });
+            };
+
+            if (selStartBp !== null && selStartBp >= rowStartBp && selStartBp < rowEndBp) {
+              drawSelectionEdge(bpToRowX(selStartBp - rowStartBp), "start");
+            }
+            if (selEndBp !== null && selEndBp > rowStartBp && selEndBp <= rowEndBp) {
+              drawSelectionEdge(bpToRowX(selEndBp - rowStartBp - 1) + m.charWidth, "end");
+            }
+          }
+
+          // 9c. Always-visible tall, thin full-row vertical cursor (hover guide + placed caret + active drag anchor)
+          {
+            const cursorTop = rowTop + 2;
+            const cursorBot = rowTop + rm.rowHeight - 2;
+            const boundaryToX = (boundary: number, preferRightEdgeOnRow: boolean): number | null => {
+              if (boundary === rowEndBp && rowLen > 0 && (preferRightEdgeOnRow || (boundary === p.seqLength && row === totalRows - 1))) {
+                return bpToRowX(rowLen - 1) + m.charWidth;
+              }
+              if (boundary >= rowStartBp && boundary < rowEndBp) {
+                return bpToRowX(boundary - rowStartBp);
+              }
+              return null;
+            };
+
+            // Placed tall thin vertical cursor (steady when browsing, blinking in Direct Edit mode)
+            const showPlacedCaret =
+              p.cursorBp !== null &&
+              !sel &&
+              dragRef.current.mode !== "select" &&
+              (!p.directEditMode || caretBlinkVisibleRef.current);
+            if (showPlacedCaret && p.cursorBp !== null) {
+              const clamped = Math.max(0, Math.min(p.seqLength, p.cursorBp));
+              const cx = boundaryToX(clamped, false);
+              if (cx !== null) {
+                const sx = snapHairline(cx, dpr);
+                ctx.save();
+                ctx.strokeStyle = p.directEditMode
+                  ? t.selectionStroke
+                  : t.mode === "dark"
+                    ? "#FBBF24"
+                    : "#0F172A";
+                ctx.lineWidth = p.directEditMode ? 1.75 : 1.5;
+                ctx.beginPath();
+                ctx.moveTo(sx, cursorTop);
+                ctx.lineTo(sx, cursorBot);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+
+            // Drag anchor tall thin cursor while pressing/dragging before crossing first full base
+            if (dragRef.current.mode === "select" && selIntervals.length === 0) {
+              const clamped = Math.max(0, Math.min(p.seqLength, dragRef.current.anchorBp));
+              const cx = boundaryToX(clamped, false);
+              if (cx !== null) {
+                const sx = snapHairline(cx, dpr);
+                ctx.save();
+                ctx.strokeStyle = t.mode === "dark" ? "#FBBF24" : "#0F172A";
+                ctx.lineWidth = 1.75;
+                ctx.beginPath();
+                ctx.moveTo(sx, cursorTop);
+                ctx.lineTo(sx, cursorBot);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+
+            // Live hover tall thin vertical cursor following the mouse across every inter-base gap
+            if (hover && dragRef.current.mode === "none" && hover.row === row) {
+              const clamped = Math.max(0, Math.min(p.seqLength, hover.boundaryBp));
+              const cx = boundaryToX(clamped, true);
+              if (cx !== null) {
+                const sx = snapHairline(cx, dpr);
+                ctx.save();
+                ctx.strokeStyle =
+                  t.mode === "dark"
+                    ? "rgba(226, 232, 240, 0.58)"
+                    : "rgba(15, 23, 42, 0.52)";
+                ctx.lineWidth = 1.25;
+                ctx.beginPath();
+                ctx.moveTo(sx, cursorTop);
+                ctx.lineTo(sx, cursorBot);
+                ctx.stroke();
+                ctx.restore();
+              }
+            }
+          }
         }
 
         featureHitsRef.current = featureHits;
         enzymeHitsRef.current = enzymeHits;
         primerHitsRef.current = primerHits;
         codonHitsRef.current = codonHits;
+        selectionHandleHitsRef.current = selectionHandleHits;
 
         // 10. Interactive Custom Vertical Scrollbar (hover highlight + track-click support!)
         if (maxScroll > 0) {
@@ -3231,29 +3436,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               ],
               t.verificationErr
             );
-          } else if (hover.bp >= 0 && hover.bp < p.seqLength) {
-            const base = p.seq[hover.bp].toUpperCase();
-            const fragSpan =
-              p.fragmentColorSpans.length > 0
-                ? findFragmentSpanAtBp(p.fragmentColorSpans, hover.bp)
-                : undefined;
-            const lines = [`5' ${base} / 3' ${complementBase(base)}`];
-            if (fragSpan) {
-              lines.push(`Fragment: ${fragSpan.parentName}`);
-            }
-            drawCanvasTooltip(
-              ctx,
-              t,
-              width,
-              height,
-              hover.x,
-              hover.y,
-              `Position ${(hover.bp + 1).toLocaleString()}`,
-              lines,
-              fragSpan && p.tracks.baseColorScheme === "fragment"
-                ? fragSpan.topColor
-                : t.bases[base as keyof typeof t.bases] ?? t.bases.N
-            );
           }
         }
 
@@ -3263,7 +3445,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           lastFrameTsRef.current = 0;
         }
       },
-      [emitThrottledSelection, getRowLayoutTable, pointToBp]
+      [emitThrottledSelection, getRowLayoutTable, pointToCaretBp, pointToDragBoundary]
     );
 
     const scheduleRender = useCallback(() => {
@@ -3686,9 +3868,41 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
+        // Draggable selection start/end edge handles (Benchling / SnapGene style)
+        const seqLenVal = propsRef.current.seqLength;
+        const handleHit = hitTestRects(x, y, selectionHandleHitsRef.current, 0);
+        if (handleHit && activeSelectionRef.current && seqLenVal > 0) {
+          const isCircular = propsRef.current.construct.topology === "circular";
+          const norm = normalizeCircularRange(
+            activeSelectionRef.current.start,
+            activeSelectionRef.current.end,
+            seqLenVal,
+            isCircular,
+            activeSelectionRef.current.wrapsOrigin,
+          );
+          if (norm.length > 0) {
+            const isStart = handleHit.data === "start";
+            const fixedAnchor = isStart ? norm.end : norm.start;
+            selectionAnchorRef.current = fixedAnchor;
+            selectionFocusRef.current = isStart ? norm.start : norm.end;
+            dragRef.current = {
+              mode: isStart ? "resize_start" : "resize_end",
+              anchorBp: fixedAnchor,
+              wrapsOrigin: norm.wrapsOrigin,
+              scrollbarStartY: y,
+              scrollbarStartTop: scrollRef.current.scrollTop,
+              lastPointerX: x,
+              lastPointerY: y,
+              moved: true,
+            };
+            canvas.style.cursor = "ew-resize";
+            scheduleRender();
+            return;
+          }
+        }
+
         const codonHit = hitTestRects(x, y, codonHitsRef.current, 1);
         const bp = pointToBp(x, y);
-        const seqLenVal = propsRef.current.seqLength;
         if (codonHit && seqLenVal > 0) {
           const cData = codonHit.data;
           if (e.shiftKey) {
@@ -3756,22 +3970,21 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             selectionAnchorRef.current ??
             activeSelectionRef.current?.start ??
             propsRef.current.cursorBp ??
-            bp;
+            pointToCaretBp(x, y);
+          const targetBoundary = pointToCaretBp(x, y);
           selectionAnchorRef.current = anchor;
-          const s = Math.min(anchor, bp);
-          const en = Math.min(seqLenVal, Math.max(anchor, bp) + 1);
-          const nextSel: SequenceSelection = {
-            start: s,
-            end: en,
-            wrapsOrigin: false,
-          };
-          selectionAnchorRef.current = bp >= anchor ? s : en;
-          selectionFocusRef.current = bp >= anchor ? en : s;
+          const s = Math.min(anchor, targetBoundary);
+          const en = Math.min(seqLenVal, Math.max(anchor, targetBoundary));
+          const nextSel: SequenceSelection | null =
+            en > s ? { start: s, end: en, wrapsOrigin: false } : null;
+          selectionAnchorRef.current = anchor;
+          selectionFocusRef.current = targetBoundary;
           activeSelectionRef.current = nextSel;
           emitThrottledSelection(nextSel, true);
           dragRef.current = {
             mode: "select",
             anchorBp: anchor,
+            startPointerX: x,
             scrollbarStartY: y,
             scrollbarStartTop: scrollRef.current.scrollTop,
             lastPointerX: x,
@@ -3782,11 +3995,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
-        selectionAnchorRef.current = bp;
-        selectionFocusRef.current = bp;
+        const anchorBoundary = pointToCaretBp(x, y);
+        selectionAnchorRef.current = anchorBoundary;
+        selectionFocusRef.current = anchorBoundary;
         dragRef.current = {
           mode: "select",
-          anchorBp: bp,
+          anchorBp: anchorBoundary,
+          startPointerX: x,
           scrollbarStartY: y,
           scrollbarStartTop: scrollRef.current.scrollTop,
           lastPointerX: x,
@@ -3794,7 +4009,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           moved: false,
         };
       },
-      [emitThrottledSelection, pointToBp, scheduleRender]
+      [emitThrottledSelection, pointToCaretBp, scheduleRender]
     );
 
     const handlePointerMove = useCallback(
@@ -3837,6 +4052,39 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
+        if (drag.mode === "resize_start" || drag.mode === "resize_end") {
+          const seqLenVal = propsRef.current.seqLength;
+          if (seqLenVal <= 0) return;
+          const boundBp = pointToCaretBp(x, y);
+          let nextSel: SequenceSelection | null = null;
+          if (drag.wrapsOrigin) {
+            if (drag.mode === "resize_start") {
+              const s = Math.max(0, Math.min(seqLenVal - 1, boundBp));
+              const en = drag.anchorBp;
+              if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
+            } else {
+              const s = drag.anchorBp;
+              const en = Math.max(1, Math.min(seqLenVal, boundBp));
+              if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
+            }
+          } else if (boundBp !== drag.anchorBp) {
+            nextSel = {
+              start: Math.min(drag.anchorBp, boundBp),
+              end: Math.max(drag.anchorBp, boundBp),
+              wrapsOrigin: false,
+            };
+          }
+          if (nextSel) {
+            selectionAnchorRef.current = drag.anchorBp;
+            selectionFocusRef.current = boundBp;
+            activeSelectionRef.current = nextSel;
+            emitThrottledSelection(nextSel, false);
+            scheduleRender();
+          }
+          canvas.style.cursor = "ew-resize";
+          return;
+        }
+
         if (drag.mode === "select") {
           const bp = pointToBp(x, y);
           if (drag.codonAnchor) {
@@ -3865,19 +4113,21 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             return;
           }
 
-          if (bp !== drag.anchorBp || Math.abs(y - drag.scrollbarStartY) > 3) {
+          const curBoundary = pointToDragBoundary(x, y, drag.anchorBp);
+          if (
+            curBoundary !== drag.anchorBp ||
+            Math.abs(x - (drag.startPointerX ?? x)) > 3 ||
+            Math.abs(y - drag.scrollbarStartY) > 3
+          ) {
             drag.moved = true;
           }
           if (drag.moved) {
-            const s = Math.min(drag.anchorBp, bp);
-            const en = Math.max(drag.anchorBp, bp) + 1;
-            const nextSel: SequenceSelection = {
-              start: s,
-              end: Math.min(propsRef.current.seqLength, en),
-              wrapsOrigin: false,
-            };
-            selectionAnchorRef.current = bp >= drag.anchorBp ? nextSel.start : nextSel.end;
-            selectionFocusRef.current = bp >= drag.anchorBp ? nextSel.end : nextSel.start;
+            const s = Math.min(drag.anchorBp, curBoundary);
+            const en = Math.min(propsRef.current.seqLength, Math.max(drag.anchorBp, curBoundary));
+            const nextSel: SequenceSelection | null =
+              en > s ? { start: s, end: en, wrapsOrigin: false } : null;
+            selectionAnchorRef.current = drag.anchorBp;
+            selectionFocusRef.current = curBoundary;
             activeSelectionRef.current = nextSel;
             emitThrottledSelection(nextSel, false);
             scheduleRender();
@@ -3919,8 +4169,29 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           return;
         }
 
+        // Check draggable selection boundary handles before track hover
+        const handleHit = hitTestRects(x, y, selectionHandleHitsRef.current, 0);
+        const nextHoveredHandle = handleHit?.data ?? null;
+        if (nextHoveredHandle !== hoveredSelectionHandleRef.current) {
+          hoveredSelectionHandleRef.current = nextHoveredHandle;
+          scheduleRender();
+        }
+        if (handleHit) {
+          canvas.style.cursor = "ew-resize";
+          if (hoverRef.current !== null) {
+            hoverRef.current = null;
+            scheduleRender();
+          }
+          return;
+        }
+
         // Idle hover over sequence / tracks
         const bp = pointToBp(x, y);
+        const boundaryBp = pointToCaretBp(x, y);
+        const hoverRow = findRowAtY(
+          getRowLayoutTable(getLogicalSize().width).offsets,
+          y + scrollRef.current.scrollTop,
+        );
         const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
         const feat = hitTestRects(x, y, featureHitsRef.current, 1);
         const pr = hitTestRects(x, y, primerHitsRef.current, 2);
@@ -3929,6 +4200,8 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         hoverRef.current = {
           bp,
+          boundaryBp,
+          row: hoverRow,
           x,
           y,
           site: enz?.data,
@@ -3946,7 +4219,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         canvas.style.cursor = enz || feat || pr || codon ? "pointer" : "text";
         scheduleRender();
       },
-      [emitThrottledSelection, pointToBp, scheduleRender]
+      [emitThrottledSelection, getLogicalSize, getRowLayoutTable, pointToBp, pointToCaretBp, pointToDragBoundary, scheduleRender]
     );
 
     const handlePointerUp = useCallback(
@@ -3975,7 +4248,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const y = (e.clientY - rect.top) / zoom;
         const drag = dragRef.current;
 
-        if (drag.mode === "select" && drag.moved) {
+        if (drag.mode === "resize_start" || drag.mode === "resize_end") {
+          lastClickTargetRef.current = null;
+          emitThrottledSelection(activeSelectionRef.current, true);
+        } else if (drag.mode === "select" && drag.moved) {
           lastClickTargetRef.current = null;
           emitThrottledSelection(activeSelectionRef.current, true);
         } else if (drag.mode === "select" && !drag.moved && drag.codonAnchor) {
@@ -4057,13 +4333,11 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                 activeSelectionRef.current = null;
                 emitThrottledSelection(null, true);
               }
-              if (propsRef.current.directEditMode) {
-                const caretBp = pointToCaretBp(x, y);
-                selectionAnchorRef.current = caretBp;
-                selectionFocusRef.current = caretBp;
-                caretBlinkVisibleRef.current = true;
-                propsRef.current.onCursorChange?.(caretBp);
-              }
+              const caretBp = pointToCaretBp(x, y);
+              selectionAnchorRef.current = caretBp;
+              selectionFocusRef.current = caretBp;
+              caretBlinkVisibleRef.current = true;
+              propsRef.current.onCursorChange?.(caretBp);
             }
           }
           canvas.focus({ preventScroll: true });
@@ -4073,6 +4347,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
         drag.mode = "none";
         drag.moved = false;
+        drag.wrapsOrigin = undefined;
         drag.codonAnchor = undefined;
         if (canvas.hasPointerCapture(e.pointerId)) {
           canvas.releasePointerCapture(e.pointerId);
@@ -4087,9 +4362,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       (e?: React.PointerEvent<HTMLCanvasElement> | FocusEvent) => {
         const drag = dragRef.current;
         if (drag.mode === "none") return;
-        const wasSelecting = drag.mode === "select" && drag.moved;
+        const wasSelecting =
+          (drag.mode === "select" && drag.moved) ||
+          drag.mode === "resize_start" ||
+          drag.mode === "resize_end";
         drag.mode = "none";
         drag.moved = false;
+        drag.wrapsOrigin = undefined;
         drag.codonAnchor = undefined;
         const canvas = canvasRef.current;
         if (
@@ -4199,9 +4478,13 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
 
     const handlePointerLeave = useCallback(() => {
       if (dragRef.current.mode === "none") {
-        const needsUpdate = hoverRef.current !== null || scrollbarHoveredRef.current;
+        const needsUpdate =
+          hoverRef.current !== null ||
+          scrollbarHoveredRef.current ||
+          hoveredSelectionHandleRef.current !== null;
         hoverRef.current = null;
         scrollbarHoveredRef.current = false;
+        hoveredSelectionHandleRef.current = null;
         if (lastHoverBpRef.current !== null) {
           lastHoverBpRef.current = null;
           propsRef.current.onHoverPositionChange?.(null);
