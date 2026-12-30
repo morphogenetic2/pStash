@@ -3,9 +3,58 @@ import type {
   GibsonJunctionOverlapMode,
   JunctionPreview,
 } from "@pstash/bio-core";
+import { buildGibsonSchematicLayout } from "../../lib/gibson-ui";
 import { formatBp, getWizardTheme } from "./shared";
 
 type WizardTheme = ReturnType<typeof getWizardTheme>;
+
+/** Crisp SVG zigzag break cap showing circular continuation on outer ends of a split vector. */
+const ZigzagBreakCap: React.FC<{ side: "left" | "right"; color: string }> = ({
+  side,
+  color,
+}) => (
+  <svg
+    width="14"
+    height="14"
+    viewBox="0 0 14 14"
+    aria-hidden="true"
+    className={`shrink-0 block ${side === "left" ? "-mr-px" : "-ml-px"}`}
+  >
+    {side === "left" ? (
+      <>
+        <polygon
+          points="14,0 5,0 9,3.5 4,7 9,10.5 5,14 14,14"
+          fill={color}
+        />
+        <path
+          d="M 2.5,0.6 L 6.1,3.5 L 1.4,7 L 6.1,10.5 L 2.5,13.4"
+          fill="none"
+          stroke={color}
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          opacity="0.48"
+        />
+      </>
+    ) : (
+      <>
+        <polygon
+          points="0,0 9,0 5,3.5 10,7 5,10.5 9,14 0,14"
+          fill={color}
+        />
+        <path
+          d="M 11.5,0.6 L 7.9,3.5 L 12.6,7 L 7.9,10.5 L 11.5,13.4"
+          fill="none"
+          stroke={color}
+          strokeWidth="1.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          opacity="0.48"
+        />
+      </>
+    )}
+  </svg>
+);
 
 export interface DiagramFragmentInfo {
   uid: string;
@@ -40,16 +89,9 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
 }) => {
   if (fragments.length < 2) return null;
 
-  const totalBp = Math.max(
-    1,
-    fragments.reduce((sum, f) => sum + Math.max(1, f.lengthBp), 0),
-  );
-  const junctionCount =
-    outputTopology === "circular" ? fragments.length : fragments.length - 1;
-
-  // Give each fragment a readable proportional flex weight (clamped so tiny inserts stay visible)
-  const weights = fragments.map((f) =>
-    Math.max(12, Math.round((Math.max(1, f.lengthBp) / totalBp) * 100)),
+  const { slots, junctionOrder } = buildGibsonSchematicLayout(
+    fragments,
+    outputTopology,
   );
 
   return (
@@ -62,30 +104,40 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
             Construct Schematic &amp; Primer Tails
           </h3>
           <p className={`text-[11px] ${t.textMuted}`}>
-            Click any primer below a junction to toggle between{" "}
-            <strong className={t.textPrimary}>Overlapping</strong> (carries homology tail) and{" "}
-            <strong className={t.textPrimary}>Flush</strong> (anneals only to its fragment — shorter primer).
+            Click any primer below a junction to cycle between{" "}
+            <strong className={t.textPrimary}>Flush</strong> (no tail),{" "}
+            <strong className={t.textPrimary}>50%</strong>, and{" "}
+            <strong className={t.textPrimary}>100% Overlap</strong>.
           </p>
         </div>
         <span
           className={`text-[11px] font-mono px-2 py-0.5 rounded-md border ${t.border} ${t.textMuted}`}
         >
-          {outputTopology === "circular" ? "Circular · wraps end → start" : "Linear"}
+          {outputTopology === "circular"
+            ? "Circular · continuous backbone"
+            : "Linear · open ends"}
         </span>
       </div>
 
-      {/* Stepped Colored Construct Bar (-----_____-----_____) */}
+      {/* Stepped Colored Construct Bar (circular: broken-end vector arms flanking centered inserts; linear: sequential clean ends) */}
       <div
         className={`rounded-lg border ${t.surfaceSubtle} px-3 py-3 overflow-x-auto`}
       >
         <div className="min-w-[460px]">
           <div className="flex items-center gap-0.5">
-            {fragments.map((frag, idx) => {
-              const isLower = idx % 2 === 1;
+            {slots.map((slot) => {
+              const { fragment: frag, isLower, brokenLeft, brokenRight, arm } = slot;
+              const isSplitArm = arm !== "full";
+              const barRounding = brokenLeft
+                ? "rounded-r-sm rounded-l-none"
+                : brokenRight
+                  ? "rounded-l-sm rounded-r-none"
+                  : "rounded-sm";
+
               return (
                 <div
-                  key={frag.uid}
-                  style={{ flex: `${weights[idx]} 1 0%` }}
+                  key={slot.key}
+                  style={{ flex: `${slot.weight} 1 0%` }}
                   className="min-w-[84px] flex flex-col"
                 >
                   {/* Top label */}
@@ -97,7 +149,11 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
                       />
                       <span
                         className={`text-[11px] font-semibold truncate ${t.textPrimary}`}
-                        title={frag.label}
+                        title={
+                          isSplitArm
+                            ? `${frag.label} (circular backbone — continues across broken ends)`
+                            : frag.label
+                        }
                       >
                         {frag.label}
                       </span>
@@ -115,20 +171,36 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
                     )}
                   </div>
 
-                  {/* Stepped thick DNA bar (alternating vertical offset for visual clarity) */}
+                  {/* Stepped thick DNA bar (alternating vertical offset + SVG zigzag break caps for circular outer ends) */}
                   <div className="h-7 flex items-center relative">
                     <div
-                      className={`w-full h-3.5 rounded-sm transition-all relative flex items-center justify-center ${
+                      className={`w-full h-3.5 flex items-center transition-all ${
                         isLower ? "translate-y-1.5" : "-translate-y-1.5"
                       }`}
-                      style={{
-                        backgroundColor: frag.color,
-                        boxShadow: `0 0 0 1px ${frag.color}88`,
-                      }}
                     >
-                      <span className="text-[10px] font-mono font-bold text-white drop-shadow-xs truncate px-1.5">
-                        {formatBp(frag.lengthBp)} {frag.reverseComplement ? "◀" : "▶"}
-                      </span>
+                      {brokenLeft && (
+                        <ZigzagBreakCap side="left" color={frag.color} />
+                      )}
+                      <div
+                        className={`flex-1 min-w-0 h-3.5 ${barRounding} flex items-center justify-center`}
+                        style={{
+                          backgroundColor: frag.color,
+                          ...(brokenLeft || brokenRight
+                            ? {}
+                            : { boxShadow: `0 0 0 1px ${frag.color}88` }),
+                        }}
+                      >
+                        <span className="text-[10px] font-mono font-bold text-white drop-shadow-xs truncate px-1.5">
+                          {arm === "left-arm"
+                            ? `… ${formatBp(frag.lengthBp)} ${frag.reverseComplement ? "◀" : "▶"}`
+                            : arm === "right-arm"
+                              ? `${formatBp(frag.lengthBp)} ${frag.reverseComplement ? "◀" : "▶"} …`
+                              : `${formatBp(frag.lengthBp)} ${frag.reverseComplement ? "◀" : "▶"}`}
+                        </span>
+                      </div>
+                      {brokenRight && (
+                        <ZigzagBreakCap side="right" color={frag.color} />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -138,9 +210,9 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
         </div>
       </div>
 
-      {/* Interactive Per-Junction Primer Cards */}
+      {/* Interactive Per-Junction Primer Cards (ordered left-to-right to match the schematic) */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-        {Array.from({ length: junctionCount }, (_, j) => {
+        {junctionOrder.map((j) => {
           const leftFrag = fragments[j];
           const rightFrag = fragments[(j + 1) % fragments.length];
           const mode: GibsonJunctionOverlapMode = junctionModes[j] ?? "split";
@@ -187,9 +259,11 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
                   type="button"
                   onClick={() => onTogglePrimer(j, "right")}
                   title={
-                    rightOverlaps
-                      ? `${rightFrag.label} Forward primer carries a homology tail into ${leftFrag.label}. Click to make it flush.`
-                      : `${rightFrag.label} Forward primer is flush (no overhang tail). Click to add overlap tail.`
+                    mode === "left"
+                      ? `${rightFrag.label} Forward primer is Flush (no tail). Click to switch to 50% Overlap.`
+                      : mode === "split"
+                        ? `${rightFrag.label} Forward primer carries 50% Overlap. Click to switch to 100% Overlap.`
+                        : `${rightFrag.label} Forward primer carries 100% Overlap into ${leftFrag.label}. Click to switch to Flush.`
                   }
                   className={`w-full group rounded-md border px-2 py-1.5 transition-colors cursor-pointer text-left ${
                     rightOverlaps
@@ -277,9 +351,11 @@ export const GibsonAssemblyDiagram: React.FC<GibsonAssemblyDiagramProps> = ({
                   type="button"
                   onClick={() => onTogglePrimer(j, "left")}
                   title={
-                    leftOverlaps
-                      ? `${leftFrag.label} Reverse primer carries a homology tail into ${rightFrag.label}. Click to make it flush.`
-                      : `${leftFrag.label} Reverse primer is flush (no overhang tail). Click to add overlap tail.`
+                    mode === "right"
+                      ? `${leftFrag.label} Reverse primer is Flush (no tail). Click to switch to 50% Overlap.`
+                      : mode === "split"
+                        ? `${leftFrag.label} Reverse primer carries 50% Overlap. Click to switch to 100% Overlap.`
+                        : `${leftFrag.label} Reverse primer carries 100% Overlap into ${rightFrag.label}. Click to switch to Flush.`
                   }
                   className={`w-full group rounded-md border px-2 py-1.5 transition-colors cursor-pointer text-left ${
                     leftOverlaps

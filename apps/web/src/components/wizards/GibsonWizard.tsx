@@ -46,8 +46,10 @@ import {
   GIBSON_INVERSE_SELECTION_ID,
   GIBSON_SELECTION_ID,
   applyVectorFlushModes,
+  clearVectorFlushModes,
   computeConstructSelectionOptions,
   cycleFragmentColor,
+  isFragmentFlush,
   pickDistinctFragmentColor,
   resolveGibsonPartDraft,
   toggleJunctionPrimer,
@@ -276,11 +278,14 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         isVector: p.uid === uid ? willBeVector : false,
       })),
     );
-    if (willBeVector) {
-      setJunctionModes((prev) =>
-        applyVectorFlushModes(parts.length, targetIdx, topology, prev),
-      );
-    }
+  };
+
+  const toggleVectorFlush = (index: number) => {
+    setJunctionModes((prev) =>
+      isFragmentFlush(parts.length, index, topology, prev)
+        ? clearVectorFlushModes(parts.length, index, topology, prev)
+        : applyVectorFlushModes(parts.length, index, topology, prev),
+    );
   };
 
   const handleToggleJunctionPrimer = (
@@ -853,13 +858,43 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                       type="button"
                       aria-pressed={Boolean(part.isVector)}
                       onClick={() => toggleVectorPart(part.uid)}
-                      title="Mark as Vector (automatically makes this fragment's primers flush with no hanging tails)"
+                      title="Mark this fragment as the Vector backbone"
                       className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
                         part.isVector ? t.pillActive : t.pillIdle
                       }`}
                     >
                       Vector
                     </button>
+
+                    {part.isVector && (() => {
+                      const vecFlushed = isFragmentFlush(
+                        parts.length,
+                        idx,
+                        topology,
+                        junctionModes,
+                      );
+                      return (
+                        <button
+                          type="button"
+                          aria-pressed={vecFlushed}
+                          onClick={() => toggleVectorFlush(idx)}
+                          title={
+                            vecFlushed
+                              ? "Vector primers are Flush (0 bp tail). Click to reset to 50% split overlap (or adjust individual primers below)."
+                              : "Make Vector primers Flush (moves 100% of junction overlaps onto the insert primers)"
+                          }
+                          className={`inline-flex items-center justify-center rounded-md border px-2 py-1 text-[11px] font-mono font-bold transition-colors cursor-pointer ${
+                            vecFlushed
+                              ? t.isDark
+                                ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                                : "bg-emerald-100 text-emerald-800 border-emerald-300"
+                              : t.pillIdle
+                          }`}
+                        >
+                          F
+                        </button>
+                      );
+                    })()}
 
                     <button
                       type="button"

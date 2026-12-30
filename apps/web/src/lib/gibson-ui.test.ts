@@ -4,7 +4,10 @@ import {
   GIBSON_INVERSE_SELECTION_ID,
   GIBSON_SELECTION_ID,
   applyVectorFlushModes,
+  buildGibsonSchematicLayout,
+  clearVectorFlushModes,
   computeConstructSelectionOptions,
+  isFragmentFlush,
   pickDistinctFragmentColor,
   resolveGibsonPartDraft,
   toggleJunctionPrimer,
@@ -89,13 +92,35 @@ describe("Gibson UI helpers & per-junction primer overlap modes", () => {
     expect(invPart?.label).toBe("pVec_vector");
   });
 
-  it("toggles junction primers while guaranteeing at least one overlapping primer", () => {
-    expect(toggleJunctionPrimer("split", "left")).toBe("right");
+  it("cycles clicked primer through all 3 states: Flush -> 50% -> 100% -> Flush", () => {
+    // Left primer: Flush ("right") -> 50% ("split") -> 100% ("left") -> Flush ("right")
     expect(toggleJunctionPrimer("right", "left")).toBe("split");
-    expect(toggleJunctionPrimer("right", "right")).toBe("left");
-    expect(toggleJunctionPrimer("split", "right")).toBe("left");
-    expect(toggleJunctionPrimer("left", "right")).toBe("split");
+    expect(toggleJunctionPrimer("split", "left")).toBe("left");
     expect(toggleJunctionPrimer("left", "left")).toBe("right");
+
+    // Right primer: Flush ("left") -> 50% ("split") -> 100% ("right") -> Flush ("left")
+    expect(toggleJunctionPrimer("left", "right")).toBe("split");
+    expect(toggleJunctionPrimer("split", "right")).toBe("right");
+    expect(toggleJunctionPrimer("right", "right")).toBe("left");
+  });
+
+  it("tracks Vector Flush (F) state dynamically and deselects cleanly when a primer is changed manually", () => {
+    expect(isFragmentFlush(2, 0, "circular", ["split", "split"])).toBe(false);
+    const flushed = applyVectorFlushModes(2, 0, "circular", ["split", "split"]);
+    expect(flushed).toEqual(["right", "left"]);
+    expect(isFragmentFlush(2, 0, "circular", flushed)).toBe(true);
+
+    // Manually cycling one of the vector's primers deselects F cleanly
+    const modified: typeof flushed = [
+      toggleJunctionPrimer(flushed[0], "left"),
+      flushed[1],
+    ];
+    expect(isFragmentFlush(2, 0, "circular", modified)).toBe(false);
+
+    // Toggling F off resets adjacent junctions to split
+    const cleared = clearVectorFlushModes(2, 0, "circular", flushed);
+    expect(cleared).toEqual(["split", "split"]);
+    expect(isFragmentFlush(2, 0, "circular", cleared)).toBe(false);
   });
 
   it("applies vector flush modes so vector primers have 0-bp tails in cloneGibsonAssembly", () => {
@@ -132,5 +157,54 @@ describe("Gibson UI helpers & per-junction primer overlap modes", () => {
     const c1 = pickDistinctFragmentColor([], () => 0);
     const c2 = pickDistinctFragmentColor([c1], () => 0);
     expect(c1).not.toBe(c2);
+  });
+
+  it("centers inserts between split broken-end vector arms for circular assemblies and keeps clean sequential ends for linear", () => {
+    const frags = [
+      { uid: "v", lengthBp: 11539, isVector: true },
+      { uid: "i1", lengthBp: 192, isVector: false },
+    ];
+
+    const circ = buildGibsonSchematicLayout(frags, "circular");
+    expect(circ.slots.map((s) => `${s.fragment.uid}:${s.arm}`)).toEqual([
+      "v:left-arm",
+      "i1:full",
+      "v:right-arm",
+    ]);
+    expect(circ.slots[0].brokenLeft).toBe(true);
+    expect(circ.slots[0].brokenRight).toBe(false);
+    expect(circ.slots[1].brokenLeft).toBe(false);
+    expect(circ.slots[1].brokenRight).toBe(false);
+    expect(circ.slots[2].brokenLeft).toBe(false);
+    expect(circ.slots[2].brokenRight).toBe(true);
+    // Both vector arms sit on the same upper plane flanking the lower insert
+    expect(circ.slots[0].isLower).toBe(false);
+    expect(circ.slots[1].isLower).toBe(true);
+    expect(circ.slots[2].isLower).toBe(false);
+    expect(circ.junctionOrder).toEqual([0, 1]);
+
+    // When vector is fragment index 1 in a 3-part circular assembly, inserts rotate cleanly into the middle
+    const frags3 = [
+      { uid: "insA", lengthBp: 500, isVector: false },
+      { uid: "vec", lengthBp: 8000, isVector: true },
+      { uid: "insB", lengthBp: 700, isVector: false },
+    ];
+    const circ3 = buildGibsonSchematicLayout(frags3, "circular");
+    expect(circ3.slots.map((s) => `${s.fragment.uid}:${s.arm}`)).toEqual([
+      "vec:left-arm",
+      "insB:full",
+      "insA:full",
+      "vec:right-arm",
+    ]);
+    expect(circ3.junctionOrder).toEqual([1, 2, 0]);
+
+    // Linear keeps sequential order with clean ends (no broken zigzag)
+    const lin = buildGibsonSchematicLayout(frags, "linear");
+    expect(lin.slots.map((s) => `${s.fragment.uid}:${s.arm}`)).toEqual([
+      "v:full",
+      "i1:full",
+    ]);
+    expect(lin.slots.every((s) => !s.brokenLeft && !s.brokenRight)).toBe(true);
+    expect(lin.junctionOrder).toEqual([0]);
   });
 });

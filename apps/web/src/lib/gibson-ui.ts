@@ -186,26 +186,93 @@ export function resolveGibsonPartDraft(
 }
 
 /**
- * Toggle whether the left-reverse primer or right-forward primer at a Gibson junction
- * carries a homology overhang tail. Guarantees at least one primer at every junction
- * carries an overlap (a Gibson junction cannot have both primers flush).
+ * Cycle a clicked primer at a Gibson junction cleanly through all three states
+ * from that primer's perspective: Flush (0%) -> 50% Overlap -> 100% Overlap -> Flush.
+ * Guarantees at least one primer at every junction carries an overlap.
  */
 export function toggleJunctionPrimer(
   current: GibsonJunctionOverlapMode,
   side: "left" | "right",
 ): GibsonJunctionOverlapMode {
   if (side === "left") {
-    // Left reverse primer currently overlaps when mode is "split" or "left".
-    if (current === "split") return "right"; // Make left flush, keep 100% on right
-    if (current === "right") return "split"; // Add overlap back onto left
-    // Currently "left" (right is already flush) -> flip overlap to right so left becomes flush
+    // Left reverse primer states: Flush ("right") -> 50% ("split") -> 100% ("left") -> Flush ("right")
+    if (current === "right") return "split";
+    if (current === "split") return "left";
     return "right";
   }
-  // Right forward primer currently overlaps when mode is "split" or "right".
-  if (current === "split") return "left"; // Make right flush, keep 100% on left
-  if (current === "left") return "split"; // Add overlap back onto right
-  // Currently "right" (left is already flush) -> flip overlap to left so right becomes flush
+  // Right forward primer states: Flush ("left") -> 50% ("split") -> 100% ("right") -> Flush ("left")
+  if (current === "left") return "split";
+  if (current === "split") return "right";
   return "left";
+}
+
+/**
+ * Returns true when every junction adjacent to `fragIndex` currently has that
+ * fragment's primers set to Flush (0-bp overhang tail).
+ */
+export function isFragmentFlush(
+  numParts: number,
+  fragIndex: number,
+  outputTopology: "circular" | "linear",
+  junctionModes: readonly GibsonJunctionOverlapMode[],
+): boolean {
+  const junctionCount =
+    outputTopology === "circular" ? numParts : Math.max(0, numParts - 1);
+  if (fragIndex < 0 || fragIndex >= numParts || junctionCount === 0) {
+    return false;
+  }
+
+  let checked = 0;
+  // Right boundary: fragIndex is LEFT fragment -> flush means mode === "right"
+  if (fragIndex < junctionCount) {
+    checked++;
+    if ((junctionModes[fragIndex] ?? "split") !== "right") return false;
+  }
+  // Left boundary: fragIndex is RIGHT fragment -> flush means mode === "left"
+  const leftJunctionIdx =
+    fragIndex > 0
+      ? fragIndex - 1
+      : outputTopology === "circular"
+        ? numParts - 1
+        : -1;
+  if (leftJunctionIdx >= 0 && leftJunctionIdx < junctionCount) {
+    checked++;
+    if ((junctionModes[leftJunctionIdx] ?? "split") !== "left") return false;
+  }
+  return checked > 0;
+}
+
+/**
+ * Resets a fragment's adjacent junctions back to balanced 50%/50% ("split") overlap.
+ */
+export function clearVectorFlushModes(
+  numParts: number,
+  vectorIndex: number,
+  outputTopology: "circular" | "linear",
+  currentModes: readonly GibsonJunctionOverlapMode[],
+): GibsonJunctionOverlapMode[] {
+  const junctionCount =
+    outputTopology === "circular" ? numParts : Math.max(0, numParts - 1);
+  const next: GibsonJunctionOverlapMode[] = Array.from(
+    { length: junctionCount },
+    (_, j) => currentModes[j] ?? "split",
+  );
+  if (vectorIndex < 0 || vectorIndex >= numParts || junctionCount === 0) {
+    return next;
+  }
+  if (vectorIndex < junctionCount) {
+    next[vectorIndex] = "split";
+  }
+  const leftJunctionIdx =
+    vectorIndex > 0
+      ? vectorIndex - 1
+      : outputTopology === "circular"
+        ? numParts - 1
+        : -1;
+  if (leftJunctionIdx >= 0 && leftJunctionIdx < junctionCount) {
+    next[leftJunctionIdx] = "split";
+  }
+  return next;
 }
 
 /**
@@ -245,4 +312,132 @@ export function applyVectorFlushModes(
   }
 
   return next;
+}
+
+export interface GibsonSchematicSlot<T> {
+  key: string;
+  fragment: T;
+  fragmentIndex: number;
+  /** Flex weight for proportional horizontal width */
+  weight: number;
+  /** Alternating vertical step for visual junction clarity */
+  isLower: boolean;
+  /** Outer left jagged circular break (left split arm of circular backbone) */
+  brokenLeft: boolean;
+  /** Outer right jagged circular break (right split arm of circular backbone) */
+  brokenRight: boolean;
+  /** Which half of a split circular backbone this slot represents, or "full" */
+  arm: "full" | "left-arm" | "right-arm";
+}
+
+export interface GibsonSchematicLayout<T> {
+  slots: GibsonSchematicSlot<T>[];
+  /** Junction indices ordered left-to-right to match `slots` */
+  junctionOrder: number[];
+}
+
+/**
+ * Computes the visual bar slots and matching left-to-right junction order for
+ * `GibsonAssemblyDiagram`.
+ *
+ * - **Linear**: fragments appear sequentially `0..N-1` with clean flat/rounded outer ends.
+ * - **Circular**: the designated vector (or fragment 0 if none is marked as vector) is split
+ *   into symmetric left & right flanking arms with broken zigzag outer ends, placing all
+ *   insert fragments prominently in the middle so every junction is visible on the schematic.
+ */
+export function buildGibsonSchematicLayout<
+  T extends { uid: string; lengthBp: number; isVector: boolean },
+>(
+  fragments: readonly T[],
+  outputTopology: "circular" | "linear",
+): GibsonSchematicLayout<T> {
+  const n = fragments.length;
+  if (n === 0) return { slots: [], junctionOrder: [] };
+
+  if (outputTopology === "linear" || n === 1) {
+    const totalBp = Math.max(
+      1,
+      fragments.reduce((sum, f) => sum + Math.max(1, f.lengthBp), 0),
+    );
+    const slots: GibsonSchematicSlot<T>[] = fragments.map((frag, idx) => ({
+      key: frag.uid,
+      fragment: frag,
+      fragmentIndex: idx,
+      weight: Math.max(12, Math.round((Math.max(1, frag.lengthBp) / totalBp) * 100)),
+      isLower: idx % 2 === 1,
+      brokenLeft: false,
+      brokenRight: false,
+      arm: "full",
+    }));
+    const junctionOrder = Array.from({ length: Math.max(0, n - 1) }, (_, j) => j);
+    return { slots, junctionOrder };
+  }
+
+  // Circular: split the vector (or fragment 0 if none marked) across left & right outer arms,
+  // with all remaining fragments centered between them in circular order.
+  const vecIdx = fragments.findIndex((f) => f.isVector);
+  const anchorIdx = vecIdx >= 0 ? vecIdx : 0;
+  const anchor = fragments[anchorIdx];
+
+  const middleIndices: number[] = [];
+  for (let step = 1; step < n; step++) {
+    middleIndices.push((anchorIdx + step) % n);
+  }
+
+  const middleTotalBp = Math.max(
+    1,
+    middleIndices.reduce(
+      (sum, idx) => sum + Math.max(1, fragments[idx].lengthBp),
+      0,
+    ),
+  );
+
+  // Reserve balanced flanking space for the two split vector arms (24% each = 48% total)
+  // and give the centered insert(s) the remaining ~52% shared proportionally so tiny inserts
+  // stay clearly centered and readable even inside a 12 kb vector.
+  const armWeight = 24;
+  const middleBudget = 52;
+
+  const slots: GibsonSchematicSlot<T>[] = [
+    {
+      key: `${anchor.uid}-left-arm`,
+      fragment: anchor,
+      fragmentIndex: anchorIdx,
+      weight: armWeight,
+      isLower: false,
+      brokenLeft: true,
+      brokenRight: false,
+      arm: "left-arm",
+    },
+    ...middleIndices.map((fragIdx, mIdx) => {
+      const frag = fragments[fragIdx];
+      const proportional = Math.round(
+        (Math.max(1, frag.lengthBp) / middleTotalBp) * middleBudget,
+      );
+      return {
+        key: frag.uid,
+        fragment: frag,
+        fragmentIndex: fragIdx,
+        weight: Math.max(14, proportional),
+        isLower: (mIdx + 1) % 2 === 1,
+        brokenLeft: false,
+        brokenRight: false,
+        arm: "full" as const,
+      };
+    }),
+    {
+      key: `${anchor.uid}-right-arm`,
+      fragment: anchor,
+      fragmentIndex: anchorIdx,
+      weight: armWeight,
+      isLower: (middleIndices.length + 1) % 2 === 1,
+      brokenLeft: false,
+      brokenRight: true,
+      arm: "right-arm",
+    },
+  ];
+
+  // Junctions ordered left-to-right matching [anchor(L) -> middle[0] -> ... -> anchor(R)]
+  const junctionOrder = Array.from({ length: n }, (_, step) => (anchorIdx + step) % n);
+  return { slots, junctionOrder };
 }
