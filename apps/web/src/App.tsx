@@ -69,15 +69,37 @@ import {
 
 const DEFAULT_WS_BRIDGE_URL = "ws://127.0.0.1:47821";
 
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+/**
+ * Returns true only when `target` is a writable text-entry field where native
+ * browser typing/undo should take precedence over workbench shortcuts.
+ * Non-text controls (`<select>`, checkboxes, radios, range sliders, color pickers,
+ * disabled/readOnly inputs) return false so Ctrl+Z / Ctrl+Y always work reliably.
+ */
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return (
-    tag === "INPUT" ||
-    tag === "TEXTAREA" ||
-    tag === "SELECT" ||
-    target.isContentEditable
-  );
+  if (target.isContentEditable) return true;
+  if (target instanceof HTMLTextAreaElement) {
+    return !target.disabled && !target.readOnly;
+  }
+  if (target instanceof HTMLInputElement) {
+    if (target.disabled || target.readOnly) return false;
+    const type = (target.type || "text").toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
 }
 
 function decodeBase64ToBytes(base64: string): Uint8Array {
@@ -954,28 +976,40 @@ export function App() {
         }
       }
 
-      // Cmd+Z / Cmd+Shift+Z / Ctrl+Y -> Undo / Redo (when not typing in a text field)
-      if (mod && !e.altKey && e.key.toLowerCase() === "z" && !isEditableElement(e.target)) {
-        e.preventDefault();
-        if (e.shiftKey) {
-          store.redo();
-        } else {
-          store.undo();
-        }
-        return;
-      }
+      // Cmd+Z / Cmd+Shift+Z / Ctrl+Y -> Undo / Redo (when not typing in a writable text field)
+      if (!e.defaultPrevented && mod && !e.altKey && !isEditableElement(e.target)) {
+        const lowerKey = e.key.toLowerCase();
+        const isAsciiLetter = /^[a-z]$/.test(lowerKey);
+        const isUndoKey = lowerKey === "z" || (!isAsciiLetter && e.code === "KeyZ");
+        const isRedoYKey =
+          e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey &&
+          (lowerKey === "y" || (!isAsciiLetter && e.code === "KeyY"));
 
-      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "y" && !isEditableElement(e.target)) {
-        e.preventDefault();
-        store.redo();
-        return;
+        if (isUndoKey) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            store.redo();
+          } else {
+            store.undo();
+          }
+          return;
+        }
+        if (isRedoYKey) {
+          e.preventDefault();
+          store.redo();
+          return;
+        }
       }
 
       // Escape -> Close Find Bar or clear selection
       if (e.key === "Escape") {
+        const isSelect =
+          e.target instanceof HTMLElement && e.target.tagName === "SELECT";
         if (store.findBarOpen) {
           store.setFindBarOpen(false);
-        } else if (store.selection && !isEditableElement(e.target)) {
+        } else if (store.selection && !isSelect && !isEditableElement(e.target)) {
           store.setSelection(null);
         }
       }

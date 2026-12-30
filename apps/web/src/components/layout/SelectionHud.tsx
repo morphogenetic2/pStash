@@ -417,7 +417,7 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
 
     return (
       <footer
-        className={`relative min-h-9 h-auto py-1 shrink-0 px-3 border-t flex flex-wrap items-center justify-between gap-1.5 text-xs backdrop-blur-md cg-hud-rise transition-colors ${
+        className={`relative shrink-0 px-3 py-1.5 border-t flex flex-col items-stretch gap-1.5 text-xs backdrop-blur-md cg-hud-rise transition-colors ${
           isDark
             ? "bg-[#11141D]/95 border-white/[0.09] text-slate-100"
             : "bg-[#F8FAFC]/95 border-slate-200/90 text-slate-900"
@@ -750,8 +750,8 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
           </form>
         )}
 
-        {/* Left: ApE-Style Real-Time Selection Telemetry */}
-        <div className="flex items-center gap-1.5 flex-wrap cg-mono-num">
+        {/* Top Row: ApE-Style Real-Time Selection Telemetry (always fixed on top) */}
+        <div className="flex items-center gap-1.5 flex-wrap cg-mono-num min-w-0">
           <span
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold shrink-0 ${
               isDark
@@ -814,21 +814,21 @@ export const SelectionHud: React.FC<SelectionHudProps> = ({ construct }) => {
           )}
           {!metrics.isProtein && metrics.aaCount > 0 && (
             <>
-              <span className={`hidden md:inline ${isDark ? "text-slate-500" : "text-slate-400"}`}>·</span>
+              <span className={isDark ? "text-slate-500" : "text-slate-400"}>·</span>
               <span
                 title={deferredAaPreview}
-                className={`shrink-0 hidden md:inline ${
+                className={`shrink-0 ${
                   isDark ? "text-slate-300" : "text-slate-700"
                 }`}
               >
                 {metrics.aaCount} aa{" "}
-                <span className={`hidden 2xl:inline ${isDark ? "text-slate-400" : "text-slate-600"}`}>(Frame +1)</span>
+                <span className={isDark ? "text-slate-400" : "text-slate-600"}>(Frame +1)</span>
               </span>
             </>
           )}
         </div>
 
-        {/* Right: 1-Click Action Chips + Always-Reachable More Overflow Menu */}
+        {/* Bottom Row: 1-Click Action Chips + Always-Reachable More Overflow Menu */}
         <div className="flex items-center gap-1 flex-wrap">
           <button
             type="button"
