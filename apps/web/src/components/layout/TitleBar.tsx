@@ -1,8 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   Camera,
+  Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CircleDot,
   Columns2,
   Command,
@@ -116,6 +119,8 @@ export const TitleBar: React.FC = () => {
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
   const [studiosMenuOpen, setStudiosMenuOpen] = useState(false);
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
+  const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
+  const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [tabContextMenu, setTabContextMenu] = useState<{
@@ -128,10 +133,20 @@ export const TitleBar: React.FC = () => {
   const helpMenuRef = useRef<HTMLDivElement>(null);
   const studiosMenuRef = useRef<HTMLDivElement>(null);
   const updateMenuRef = useRef<HTMLDivElement>(null);
+  const allTabsMenuRef = useRef<HTMLDivElement>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
   const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
-    if (!exportMenuOpen && !helpMenuOpen && !studiosMenuOpen && !updateMenuOpen) return;
+    if (
+      !exportMenuOpen &&
+      !helpMenuOpen &&
+      !studiosMenuOpen &&
+      !updateMenuOpen &&
+      !allTabsMenuOpen
+    ) {
+      return;
+    }
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node | null;
       if (exportMenuOpen && exportMenuRef.current && !exportMenuRef.current.contains(target)) {
@@ -146,6 +161,9 @@ export const TitleBar: React.FC = () => {
       if (updateMenuOpen && updateMenuRef.current && !updateMenuRef.current.contains(target)) {
         setUpdateMenuOpen(false);
       }
+      if (allTabsMenuOpen && allTabsMenuRef.current && !allTabsMenuRef.current.contains(target)) {
+        setAllTabsMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -153,6 +171,7 @@ export const TitleBar: React.FC = () => {
         setHelpMenuOpen(false);
         setStudiosMenuOpen(false);
         setUpdateMenuOpen(false);
+        setAllTabsMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -161,7 +180,70 @@ export const TitleBar: React.FC = () => {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [exportMenuOpen, helpMenuOpen, studiosMenuOpen, updateMenuOpen]);
+  }, [exportMenuOpen, helpMenuOpen, studiosMenuOpen, updateMenuOpen, allTabsMenuOpen]);
+
+  const syncTabScrollState = useCallback(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setTabScrollState((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  // Track tab strip overflow + translate vertical mouse-wheel scrolling into smooth horizontal scroll
+  useEffect(() => {
+    const el = tabListRef.current;
+    if (!el) return;
+    syncTabScrollState();
+
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        syncTabScrollState();
+      }
+    };
+
+    el.addEventListener("scroll", syncTabScrollState, { passive: true });
+    el.addEventListener("wheel", onWheel, { passive: false });
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(syncTabScrollState);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", syncTabScrollState);
+
+    return () => {
+      el.removeEventListener("scroll", syncTabScrollState);
+      el.removeEventListener("wheel", onWheel);
+      ro?.disconnect();
+      window.removeEventListener("resize", syncTabScrollState);
+    };
+  }, [syncTabScrollState, openTabIds.length, constructs.length]);
+
+  // Auto-scroll newly active tab into view when switching constructs or assembling a new plasmid
+  useEffect(() => {
+    if (!activeConstructId) return;
+    const idx = openTabIds.indexOf(activeConstructId);
+    if (idx < 0) return;
+    const btn = tabButtonRefs.current[idx];
+    if (btn && typeof btn.scrollIntoView === "function") {
+      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
+    }
+    const id = window.setTimeout(syncTabScrollState, 180);
+    return () => window.clearTimeout(id);
+  }, [activeConstructId, openTabIds, syncTabScrollState]);
+
+  const scrollTabsBy = useCallback((direction: -1 | 1) => {
+    const el = tabListRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.65));
+    el.scrollBy({ left: direction * step, behavior: "smooth" });
+  }, []);
 
   const isDark = theme === "dark";
   const osiMobile = isOsiMobileHost();
@@ -361,14 +443,41 @@ export const TitleBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Center-Left: Keyboard-Accessible Construct Tablist + Non-Scrolling Native Drag Spacer (M5) */}
+      {/* Center-Left: Keyboard-Accessible Construct Tablist + Overflow Navigation + Non-Scrolling Native Drag Spacer (M5) */}
       <div className="flex-1 min-w-0 h-full flex items-center gap-1">
-        <div className="min-w-0 max-w-full flex items-center gap-1 py-1">
-          <div
-            role="tablist"
-            aria-label="Open constructs"
-            className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
-          >
+        <div className="min-w-0 max-w-full flex items-center gap-0.5 py-1">
+          {(tabScrollState.left || tabScrollState.right) && (
+            <button
+              type="button"
+              disabled={!tabScrollState.left}
+              onClick={() => scrollTabsBy(-1)}
+              aria-label="Scroll open tabs left"
+              title="Scroll tabs left (or use mouse wheel over tabs)"
+              className={`p-1 rounded-md shrink-0 transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-default ${
+                isDark
+                  ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
+                  : "text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
+              }`}
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <div className="relative min-w-0 flex-1 flex items-center">
+            {tabScrollState.left && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute left-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-r ${
+                  isDark ? "from-[#10131C] to-transparent" : "from-slate-50 to-transparent"
+                }`}
+              />
+            )}
+            <div
+              ref={tabListRef}
+              role="tablist"
+              aria-label="Open constructs"
+              className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
+            >
           {openTabs.map((construct, tabIdx) => {
             const isActive = construct.id === activeConstructId;
             const isDirty = dirtyConstructIds.includes(construct.id) && persistenceStatus !== "saved";
@@ -378,6 +487,15 @@ export const TitleBar: React.FC = () => {
             return (
               <div
                 key={construct.id}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    closeTab(construct.id);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setTabContextMenu({ x: e.clientX, y: e.clientY, construct });
@@ -530,7 +648,137 @@ export const TitleBar: React.FC = () => {
               </div>
             );
           })}
-        </div>
+            </div>
+            {tabScrollState.right && (
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute right-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-l ${
+                  isDark ? "from-[#10131C] to-transparent" : "from-slate-50 to-transparent"
+                }`}
+              />
+            )}
+          </div>
+
+          {(tabScrollState.left || tabScrollState.right) && (
+            <>
+              <button
+                type="button"
+                disabled={!tabScrollState.right}
+                onClick={() => scrollTabsBy(1)}
+                aria-label="Scroll open tabs right"
+                title="Scroll tabs right (or use mouse wheel over tabs)"
+                className={`p-1 rounded-md shrink-0 transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-default ${
+                  isDark
+                    ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
+                    : "text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
+                }`}
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+
+              <div ref={allTabsMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={allTabsMenuOpen}
+                  aria-label={`List all ${openTabs.length} open tabs`}
+                  title={`All open constructs (${openTabs.length})`}
+                  onClick={() => setAllTabsMenuOpen((v) => !v)}
+                  className={`h-6 px-1.5 rounded-md border text-[11px] font-mono inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
+                    allTabsMenuOpen
+                      ? isDark
+                        ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
+                        : "bg-indigo-50 border-indigo-300 text-indigo-800"
+                      : isDark
+                        ? "bg-white/[0.04] border-white/[0.1] text-slate-300 hover:bg-white/[0.08]"
+                        : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <span>{openTabs.length}</span>
+                  <ChevronDown className="w-3 h-3 opacity-80" />
+                </button>
+
+                {allTabsMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="All open constructs"
+                    className={`absolute right-0 mt-1.5 z-[90] min-w-[240px] max-w-[320px] max-h-80 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-xl cg-modal-in ${
+                      isDark
+                        ? "bg-[#161A26]/98 border-white/15 text-slate-100"
+                        : "bg-white/98 border-slate-200 text-slate-900"
+                    }`}
+                  >
+                    <div
+                      className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${
+                        isDark ? "text-slate-400" : "text-slate-500"
+                      }`}
+                    >
+                      Open Constructs ({openTabs.length})
+                    </div>
+                    {openTabs.map((tabConstruct) => {
+                      const active = tabConstruct.id === activeConstructId;
+                      return (
+                        <div
+                          key={tabConstruct.id}
+                          className={`group flex items-center gap-1 rounded-lg transition-colors ${
+                            active
+                              ? isDark
+                                ? "bg-indigo-500/20 text-indigo-100"
+                                : "bg-indigo-50 text-indigo-900"
+                              : isDark
+                                ? "text-slate-200 hover:bg-white/[0.06]"
+                                : "text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              selectConstruct(tabConstruct.id);
+                              setAllTabsMenuOpen(false);
+                            }}
+                            className="flex-1 min-w-0 px-2 py-1.5 text-xs font-medium flex items-center gap-2 text-left cursor-pointer"
+                          >
+                            <span className="w-3.5 h-3.5 shrink-0 flex items-center justify-center">
+                              {active ? (
+                                <Check className="w-3.5 h-3.5 text-indigo-400" />
+                              ) : tabConstruct.topology === "circular" ? (
+                                <CircleDot className="w-3 h-3 opacity-60" />
+                              ) : (
+                                <LinearDnaIcon className="w-3 h-3 opacity-60" />
+                              )}
+                            </span>
+                            <span className="truncate flex-1">{tabConstruct.name}</span>
+                            <span
+                              className={`text-[10px] font-mono shrink-0 ${
+                                isDark ? "text-slate-400" : "text-slate-500"
+                              }`}
+                            >
+                              {tabConstruct.sequence.length.toLocaleString()} bp
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              closeTab(tabConstruct.id);
+                            }}
+                            aria-label={`Close ${tabConstruct.name}`}
+                            title={`Close ${tabConstruct.name}`}
+                            className={`mr-1 p-1 rounded opacity-55 group-hover:opacity-100 transition-opacity cursor-pointer ${
+                              isDark ? "hover:bg-white/10" : "hover:bg-slate-200"
+                            }`}
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
 
           <button
             type="button"

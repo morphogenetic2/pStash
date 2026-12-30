@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 
 export interface ContextMenuItem {
@@ -162,7 +163,7 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
             : "text-slate-700"
     }`;
 
-  return (
+  const menuNode = (
     <div
       ref={menuRef}
       role="menu"
@@ -311,4 +312,8 @@ export const ContextMenu: React.FC<ContextMenuProps> = ({
       })}
     </div>
   );
+
+  return typeof document !== "undefined"
+    ? createPortal(menuNode, document.body)
+    : menuNode;
 };
