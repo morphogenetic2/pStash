@@ -121,23 +121,20 @@ export function computeMaxHomopolymer(seq: string): number {
 
 /**
  * Evaluate whether an oligo has a healthy 3' GC clamp:
- * 1–2 G/C bases in the last 2 nt AND no more than 3 G/C bases in the last 5 nt
- * (avoiding sticky GGGG/CCCC 3' mispriming clamps).
+ * ends directly with a 3'-terminal G or C base AND has no more than 3 G/C bases
+ * in the last 5 nt (avoiding sticky GGGG/CCCC 3' mispriming clamps).
  */
 export function evaluateGcClamp(seq: string): boolean {
   const clean = normalizeOligoSequence(seq);
   if (clean.length < 2) return false;
-  const last2 = clean.slice(-2);
+  const terminal = clean[clean.length - 1];
+  if (terminal !== "G" && terminal !== "C") return false;
   const last5 = clean.slice(-5);
-  let gcLast2 = 0;
-  for (let i = 0; i < last2.length; i++) {
-    if (last2[i] === "G" || last2[i] === "C") gcLast2++;
-  }
   let gcLast5 = 0;
   for (let i = 0; i < last5.length; i++) {
     if (last5[i] === "G" || last5[i] === "C") gcLast5++;
   }
-  return gcLast2 >= 1 && gcLast2 <= 2 && gcLast5 <= 3;
+  return gcLast5 >= 1 && gcLast5 <= 3;
 }
 
 /** Compute ssDNA molecular weight (Da) for an unmodified 5'-OH / 3'-OH oligo. */

@@ -256,17 +256,19 @@ function scoreSinglePrimer(
     warnings.push(`${primer.name} high GC content (${gc.toFixed(1)}% > ${maxGc}%).`);
   }
 
-  // 3. 3' GC clamp (1-2 G/C in last 2 nt, <=3 in last 5 nt, avoiding GGGG/CCCC)
+  // 3. 3' GC clamp (prefer actual 3'-terminal G/C with <=3 G/C in last 5 nt, avoiding GGGG/CCCC)
   const last5 = primer.annealingSequence.slice(-5);
+  const penultimate = primer.annealingSequence[primer.annealingSequence.length - 2];
   const hasQuadGc = last5.includes("GGGG") || last5.includes("CCCC");
   if (hasQuadGc) {
     score -= 14;
     warnings.push(`${primer.name} has sticky 3' GGGG/CCCC tract.`);
   } else if (primer.annealingTm.hasGcClamp) {
-    score += 3;
+    score += 5;
   } else if (requireGcClamp) {
-    score -= 8;
-    warnings.push(`${primer.name} lacks an ideal 3' GC clamp.`);
+    const hasPenultimateGc = penultimate === "G" || penultimate === "C";
+    score -= hasPenultimateGc ? 4 : 8;
+    warnings.push(`${primer.name} lacks a 3'-terminal GC clamp.`);
   }
 
   // 4. Homopolymer runs (>4 bp)
@@ -373,7 +375,9 @@ export function designPcrPrimers(
   const profile = getPolymeraseProfile(thermo.polymerase);
 
   const defaultTargetTm =
-    profile.id === "q5" || profile.id === "phusion" ? 62 : 58;
+    profile.id === "q5" || profile.id === "phusion" || profile.id === "superfi2"
+      ? 62
+      : 58;
   const targetTm = opts.targetTm ?? defaultTargetTm;
   const tmTolerance = opts.tmTolerance ?? 3;
   const maxTmDiff = opts.maxTmDiff ?? 3;

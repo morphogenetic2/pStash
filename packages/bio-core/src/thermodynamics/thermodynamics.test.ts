@@ -16,6 +16,7 @@ import {
   computeExtinctionCoeff260,
   computeOligoMolecularWeight,
   designPcrPrimers,
+  evaluateGcClamp,
   getPolymeraseProfile,
   NEB_PHUSION,
   NEB_Q5,
@@ -468,5 +469,50 @@ describe("Thermo Platinum SuperFi II profile", () => {
     expect(res.polymerase).toBe("superfi2");
     const expected = Math.min(Math.min(res.forwardTm.tm, res.reverseTm.tm), 72);
     expect(res.recommendedTa).toBe(Math.round(expected * 10) / 10);
+  });
+
+  it("targets 62°C annealing Tm for superfi2 primers in designPcrPrimers", () => {
+    const template =
+      "ATGGTGAGCAAGGGCGAGGAGCTGTTCACCGGGGTGGTGCCCATCCTGGTCGAGCTGGACGGCGACGTAAACGGCCACAAGTTCAGCGTGTCCGGCGAGGGCGAGGGCGATGCCACCTACGGCAAGCTGACCCTGAAGTTCATCTGCACCACCGGCAAGCTGCCCGTGCCCTGGCCCACCCTCGTGACCACCCTGACCTACGGCGTGCAGTGCTTCAGCCGCTACCCCGACCACATGAAGCAGCACGACTTCTTCAAGTCCGCCATGCCCGAAGGCTACGTCCAGGAGCGCACCATCTTCTTCAAGGACGACGGCAACTACAAGACCCGCGCCGAGGTGAAGTTCGAGGGCGACACCCTGGTGAACCGCATCGAGCTGAAGGGCATCGACTTCAAGGAGGACGGCAACATCCTGGGGCACAAGCTGGAGTACAACTACAACAGCCACAACGTCTATATCATGGCCGACAAGCAGAAGAACGGCATCAAGGTGAACTTCAAGATCCGCCACAACATCGAGGACGGCAGCGTGCAGCTCGCCGACCACTACCAGCAGAACACCCCCATCGGCGACGGCCCCGTGCTGCTGCCCGACAACCACTACCTGAGCACCCAGTCCGCCCTGAGCAAAGACCCCAACGAGAAGCGCGATCACATGGTCCTGCTGGAGTTCGTGACCGCCGCCGGGATCACTCTCGGCATGGACGAGCTGTACAAGTAA";
+    const pairs = designPcrPrimers(template, 0, template.length, {
+      thermo: { polymerase: "superfi2" },
+      maxPairs: 1,
+    });
+    expect(pairs.length).toBe(1);
+    expect(pairs[0].forward.annealingTm.tm).toBeGreaterThanOrEqual(59);
+    expect(pairs[0].forward.annealingTm.tm).toBeLessThanOrEqual(66);
+    expect(pairs[0].reverse.annealingTm.tm).toBeGreaterThanOrEqual(59);
+    expect(pairs[0].reverse.annealingTm.tm).toBeLessThanOrEqual(66);
+  });
+});
+
+describe("3'-terminal GC clamp evaluation and primer scoring", () => {
+  it("requires an actual 3'-terminal G/C base while rejecting overly GC-heavy 3' ends", () => {
+    expect(evaluateGcClamp("ATGCTAGCTAGCGATAG")).toBe(true);
+    expect(evaluateGcClamp("ATGCTAGCTAGCGATAC")).toBe(true);
+    // Penultimate G/C followed by A/T is no longer treated as a full 3' GC clamp
+    expect(evaluateGcClamp("ATGCTAGCTAGCGATGA")).toBe(false);
+    expect(evaluateGcClamp("ATGCTAGCTAGCGATCT")).toBe(false);
+    // >=4 G/C in last 5 nt rejected to prevent sticky mispriming
+    expect(evaluateGcClamp("ATGCTAGCTAGGGGG")).toBe(false);
+    expect(evaluateGcClamp("ATGCTAGCTAGGCGC")).toBe(false);
+  });
+
+  it("prefers a 3'-terminal G/C clamp when designing primers", () => {
+    const template =
+      "ATCATTCATGCTAGCTAGAC" +
+      "TTAACGGCTAGCTTAAATGCTAGCTAGCGATCGATCGTAGCTAGCTAGCGATCGATCGTAGCTA" +
+      "GTCTAGCTAGCATGAATGAT";
+    const pairs = designPcrPrimers(template, 0, template.length, {
+      thermo: { polymerase: "q5" },
+      maxPairs: 1,
+    });
+    expect(pairs.length).toBe(1);
+    expect(["G", "C"]).toContain(
+      pairs[0].forward.annealingSequence.slice(-1),
+    );
+    expect(["G", "C"]).toContain(
+      pairs[0].reverse.annealingSequence.slice(-1),
+    );
   });
 });
