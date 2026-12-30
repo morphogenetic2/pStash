@@ -767,6 +767,21 @@ export function getContrastTextColor(hex: string): string {
 }
 
 /**
+ * Returns a default outline stroke color for feature shapes so white/pale features
+ * remain clearly visible in light mode (and near-black features in dark mode).
+ */
+export function getFeatureDefaultStroke(
+  fillHex: string,
+  mode: CanvasThemeMode,
+): string {
+  const lum = getRelativeLuminance(fillHex);
+  if (mode === "light") {
+    return lum > 0.72 ? "#94A3B8" : "rgba(100, 116, 139, 0.35)";
+  }
+  return lum < 0.05 ? "#64748B" : withAlpha(fillHex, 0.9);
+}
+
+/**
  * Truncates text cleanly with an ellipsis (`…`) to fit within `maxWidth` CSS pixels
  * without horizontally squashing glyphs.
  */

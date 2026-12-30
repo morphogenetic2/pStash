@@ -27,6 +27,7 @@ import {
   getCanvasTheme,
   getContrastTextColor,
   getFeatureColor,
+  getFeatureDefaultStroke,
   setupRetinaCanvas,
   snapHairline,
   traceRoundedRect,
@@ -804,8 +805,10 @@ export const LinearMapCanvas = forwardRef<LinearMapCanvasHandle, LinearMapCanvas
               : "#0F172A"
             : hoverVal > 0.15
               ? t.hoverGlow
-              : withAlpha(color, 1);
-          ctx.lineWidth = isSelected ? 1.8 : 0.85 + 0.55 * Math.min(1, hoverVal);
+              : getFeatureDefaultStroke(color, t.mode);
+          ctx.lineWidth = isSelected
+            ? 1.8
+            : (t.mode === "light" ? 1 : 0.85) + 0.55 * Math.min(1, hoverVal);
           ctx.stroke();
 
           // Offset inline feature name away from arrowhead tip + truncate with ellipsis!

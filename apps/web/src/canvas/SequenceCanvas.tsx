@@ -45,6 +45,7 @@ import {
   getCanvasTheme,
   getContrastTextColor,
   getFeatureColor,
+  getFeatureDefaultStroke,
   getRelativeLuminance,
   setupRetinaCanvas,
   snapHairline,
@@ -2631,6 +2632,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
                     : "#0F172A"
                   : t.hoverGlow;
                 ctx.lineWidth = isSelected ? 1.6 : 1.25;
+                ctx.stroke();
+              } else if (t.mode === "light" || getRelativeLuminance(color) < 0.05) {
+                ctx.strokeStyle = getFeatureDefaultStroke(color, t.mode);
+                ctx.lineWidth = 1;
                 ctx.stroke();
               }
 

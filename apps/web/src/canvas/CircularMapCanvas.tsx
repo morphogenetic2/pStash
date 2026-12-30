@@ -37,6 +37,7 @@ import {
   drawCanvasTooltip,
   getCanvasTheme,
   getFeatureColor,
+  getFeatureDefaultStroke,
   setupRetinaCanvas,
   traceRoundedRect,
   truncateTextWithEllipsis,
@@ -1034,8 +1035,10 @@ export const CircularMapCanvas = forwardRef<CircularMapCanvasHandle, CircularMap
                 : "#0F172A"
               : hoverProgress > 0.15
                 ? t.hoverGlow
-                : withAlpha(color, 1);
-            const strokeW = isSelected ? 2 : 0.9 + 0.65 * Math.min(1, hoverProgress);
+                : getFeatureDefaultStroke(color, t.mode);
+            const strokeW = isSelected
+              ? 2
+              : (t.mode === "light" ? 1 : 0.9) + 0.65 * Math.min(1, hoverProgress);
 
             for (const seg of segments) {
               const segStrand: Strand =
