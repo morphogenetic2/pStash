@@ -497,10 +497,17 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
   const [diffFilter, setDiffFilter] = useState<DiffFilter>("all");
   const [focusedDiffIdx, setFocusedDiffIdx] = useState<number>(0);
 
-  // Virtualized horizontal scroll & overview scrub state
+  // Virtualized horizontal scroll, grab-pan & overview scrub state
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(900);
   const [isScrubbingOverview, setIsScrubbingOverview] = useState(false);
+  const [isPanningSeq, setIsPanningSeq] = useState(false);
+  const panStartRef = useRef<{
+    x: number;
+    y: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   // Sync initialSamples when modal opens or reference changes
   const prevOpenRef = useRef(false);
@@ -539,7 +546,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
     if (!isOpen) return;
     const el = scrollContainerRef.current;
     if (!el) return;
-    const measure = () => setViewportWidth(Math.max(300, el.clientWidth - 96));
+    const measure = () => setViewportWidth(Math.max(300, el.clientWidth - 112));
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -547,6 +554,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
   }, [isOpen, isMaximized, activeSampleId, pickerOpen, viewMode]);
 
   // Fast, crisp horizontal mouse-wheel scrolling anywhere over the sequence area (Shift = turbo)
+  // Wheel up (deltaY < 0) advances right in the sequence; wheel down (deltaY > 0) goes back left.
   useEffect(() => {
     if (!isOpen) return;
     const el = scrollContainerRef.current;
@@ -554,8 +562,8 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
     const handleWheel = (e: WheelEvent) => {
       if (e.ctrlKey) return;
       if (el.scrollWidth <= el.clientWidth) return;
-      const delta =
-        Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      const isHorizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+      const delta = isHorizontal ? e.deltaX : -e.deltaY;
       if (delta === 0) return;
       e.preventDefault();
       const speed = e.shiftKey ? 8.0 : 3.8;
@@ -565,6 +573,33 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
     el.addEventListener("wheel", handleWheel, { passive: false });
     return () => el.removeEventListener("wheel", handleWheel);
   }, [isOpen, activeSampleId, viewMode, samples.length]);
+
+  // Left-mouse click-and-drag panning on the sequence viewer
+  useEffect(() => {
+    if (!isPanningSeq) return;
+    const handleMouseMove = (e: MouseEvent) => {
+      const start = panStartRef.current;
+      const el = scrollContainerRef.current;
+      if (!start || !el) return;
+      const dx = e.clientX - start.x;
+      const dy = e.clientY - start.y;
+      el.scrollLeft = start.scrollLeft - dx;
+      el.scrollTop = start.scrollTop - dy;
+      setScrollLeft(el.scrollLeft);
+    };
+    const handleMouseUp = () => {
+      panStartRef.current = null;
+      setIsPanningSeq(false);
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("blur", handleMouseUp);
+    };
+  }, [isPanningSeq]);
 
   // Compute reference-anchored alignments for all loaded samples (memoized per sample+reference)
   const results = useMemo<ReferenceAlignmentResult[]>(() => {
@@ -1437,7 +1472,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
 
                 <div className="flex items-center gap-2">
                   <span className={`hidden sm:inline text-[10.5px] ${p.textMuted}`}>
-                    Click or drag overview to jump · Scroll wheel to pan bases
+                    Click/drag overview · Drag sequence or wheel up/down to pan
                   </span>
                 </div>
               </div>
@@ -1759,13 +1794,34 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
               </div>
             </div>
 
-            {/* 3. Virtualized Horizontal Gapped Base-Level Viewer (Reference on TOP, wheel-scrollable!) */}
+            {/* 3. Virtualized Horizontal Gapped Base-Level Viewer (Reference on TOP, wheel + grab-drag scrollable!) */}
             <div
               ref={scrollContainerRef}
               onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
-              className={`flex-1 min-h-[210px] overflow-x-auto overflow-y-auto relative font-mono select-text ${
-                isDark ? "bg-[#0B0E16]" : "bg-white"
-              }`}
+              onMouseDown={(e) => {
+                if (e.button !== 0) return;
+                if ((e.target as HTMLElement).closest("button")) return;
+                const el = scrollContainerRef.current;
+                if (!el) return;
+                const rect = el.getBoundingClientRect();
+                if (
+                  e.clientX - rect.left >= el.clientWidth ||
+                  e.clientY - rect.top >= el.clientHeight
+                ) {
+                  return;
+                }
+                e.preventDefault();
+                panStartRef.current = {
+                  x: e.clientX,
+                  y: e.clientY,
+                  scrollLeft: el.scrollLeft,
+                  scrollTop: el.scrollTop,
+                };
+                setIsPanningSeq(true);
+              }}
+              className={`flex-1 min-h-[210px] overflow-x-auto overflow-y-auto relative font-mono select-none ${
+                isPanningSeq ? "cursor-grabbing" : "cursor-grab"
+              } ${isDark ? "bg-[#0B0E16]" : "bg-white"}`}
             >
               <div
                 className="relative py-3"
@@ -1776,16 +1832,16 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                 {isMultiView && multiGrid ? (
                   <>
                     {/* MULTI-SAMPLE EXPLORATORY MODE: Reference on top + all samples stacked underneath (features/translations hidden to save space) */}
-                    <div className="flex items-center mb-1">
+                    <div className="flex items-stretch mb-1">
                       <div
-                        className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-1 text-[11px] font-sans font-bold border-r truncate ${
+                        className={`sticky left-0 z-20 w-28 h-[24px] shrink-0 px-2.5 flex items-center text-[11px] font-sans font-bold border-r truncate ${
                           isDark
                             ? "bg-[#0B0E16]/95 border-white/10 text-emerald-300"
                             : "bg-white/95 border-slate-200 text-emerald-700"
                         }`}
                         title={`Reference: ${reference.name}`}
                       >
-                        Reference
+                        <span className="truncate">Reference</span>
                       </div>
                       <div
                         className={`relative h-[24px] shrink-0 border-b ${
@@ -1829,7 +1885,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                       return (
                         <div
                           key={sRow.sampleId}
-                          className={`flex items-center ${
+                          className={`flex items-stretch ${
                             isActiveSample
                               ? isDark
                                 ? "bg-indigo-500/[0.06]"
@@ -1844,7 +1900,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                               setViewMode("single");
                             }}
                             title={`${sRow.sampleName} — click to inspect with features & translations`}
-                            className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-1 text-left text-[11px] font-sans font-medium border-r truncate cursor-pointer ${
+                            className={`sticky left-0 z-20 w-28 h-[22px] shrink-0 px-2.5 flex items-center text-left text-[11px] font-sans font-medium border-r truncate cursor-pointer ${
                               isActiveSample
                                 ? isDark
                                   ? "bg-[#141A2B] border-white/15 text-indigo-200 font-semibold"
@@ -1854,7 +1910,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   : "bg-white/95 border-slate-200 text-slate-700 hover:text-slate-950"
                             }`}
                           >
-                            {sRow.sampleName}
+                            <span className="truncate">{sRow.sampleName}</span>
                           </button>
                           <div
                             className="relative h-[22px] shrink-0"
@@ -1920,9 +1976,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                     {/* SINGLE-SAMPLE DETAILED MODE: Reference on TOP, Sample below, always-labeled features, bright red mismatches */}
                     {/* Row 1: Reference Features (always labeled!) */}
                     {showRefFeatures && refFeatureLaneCount > 0 && (
-                      <div className="flex items-start mb-1.5">
+                      <div className="flex items-stretch mb-1.5">
                         <div
-                          className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-0.5 text-[10.5px] font-sans font-semibold border-r ${
+                          className={`sticky left-0 z-20 w-28 shrink-0 self-stretch px-2.5 pt-0.5 text-[10.5px] font-sans font-semibold border-r ${
                             isDark
                               ? "bg-[#0B0E16]/95 border-white/10 text-emerald-300/80"
                               : "bg-white/95 border-slate-200 text-emerald-700"
@@ -1946,7 +2002,20 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                               COL_WIDTH_PX,
                               (feat.colEnd - feat.colStart) * COL_WIDTH_PX - 2,
                             );
+                            const right = left + width;
                             const isNarrow = width < 96;
+                            const visBarStart = Math.max(left, scrollLeft);
+                            const visBarEnd = Math.min(right, scrollLeft + viewportWidth);
+                            const labelCenterPx =
+                              visBarEnd > visBarStart
+                                ? Math.max(
+                                    Math.min(width / 2, 44),
+                                    Math.min(
+                                      Math.max(width / 2, width - 44),
+                                      (visBarStart + visBarEnd) / 2 - left,
+                                    ),
+                                  )
+                                : width / 2;
                             return (
                               <div
                                 key={feat.id}
@@ -1958,17 +2027,19 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   backgroundColor: `${feat.color}30`,
                                   borderColor: `${feat.color}AA`,
                                 }}
-                                className={`absolute h-[19px] rounded border px-1.5 flex items-center font-sans text-[10.5px] font-semibold ${
-                                  isNarrow ? "overflow-visible z-10" : "overflow-hidden"
+                                className={`absolute h-[19px] rounded border flex items-center font-sans text-[10.5px] font-semibold ${
+                                  isNarrow ? "overflow-visible z-10 px-1" : "overflow-hidden"
                                 }`}
                               >
                                 <span
-                                  className={`${
+                                  className={
                                     isNarrow
                                       ? "whitespace-nowrap px-1 rounded shadow-xs"
-                                      : "sticky left-[118px] whitespace-nowrap"
-                                  }`}
+                                      : "absolute top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap truncate px-1.5"
+                                  }
                                   style={{
+                                    left: isNarrow ? undefined : `${labelCenterPx}px`,
+                                    maxWidth: isNarrow ? undefined : `${Math.max(48, width - 8)}px`,
                                     color: isDark ? "#F8FAFC" : "#0F172A",
                                     backgroundColor: isNarrow
                                       ? isDark
@@ -1990,9 +2061,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
 
                     {/* Row 2: Reference Translations */}
                     {showTranslations && refPills.length > 0 && (
-                      <div className="flex items-center mb-1">
+                      <div className="flex items-stretch mb-1">
                         <div
-                          className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 text-[10.5px] font-sans font-medium border-r ${
+                          className={`sticky left-0 z-20 w-28 h-[20px] shrink-0 px-2.5 flex items-center text-[10.5px] font-sans font-medium border-r ${
                             isDark
                               ? "bg-[#0B0E16]/95 border-white/10 text-slate-400"
                               : "bg-white/95 border-slate-200 text-slate-500"
@@ -2019,7 +2090,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   backgroundColor: baseCol.bg,
                                   color: baseCol.fg,
                                 }}
-                                className="absolute top-0 h-[18px] rounded-[4px] flex items-center justify-center text-[10.5px] font-bold leading-none opacity-90"
+                                className="absolute top-[1px] h-[18px] rounded-[4px] flex items-center justify-center text-[10.5px] font-bold leading-none opacity-90"
                               >
                                 {pill.aa}
                               </div>
@@ -2030,16 +2101,16 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                     )}
 
                     {/* Row 3: Reference DNA (ON TOP!) */}
-                    <div className="flex items-center">
+                    <div className="flex items-stretch">
                       <div
-                        className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-1 text-[11px] font-sans font-bold border-r truncate ${
+                        className={`sticky left-0 z-20 w-28 h-[24px] shrink-0 px-2.5 flex items-center text-[11px] font-sans font-bold border-r truncate ${
                           isDark
                             ? "bg-[#0B0E16]/95 border-white/10 text-emerald-300"
                             : "bg-white/95 border-slate-200 text-emerald-700"
                         }`}
                         title={reference.name}
                       >
-                        Reference
+                        <span className="truncate">Reference</span>
                       </div>
                       <div
                         className="relative h-[24px] shrink-0"
@@ -2101,16 +2172,16 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                     </div>
 
                     {/* Row 4: Sample DNA (directly below Reference, BRIGHT RED mismatches!) */}
-                    <div className="flex items-center mt-0.5">
+                    <div className="flex items-stretch mt-0.5">
                       <div
-                        className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-1 text-[11px] font-sans font-semibold border-r truncate ${
+                        className={`sticky left-0 z-20 w-28 h-[24px] shrink-0 px-2.5 flex items-center text-[11px] font-sans font-semibold border-r truncate ${
                           isDark
                             ? "bg-[#0B0E16]/95 border-white/10 text-indigo-300"
                             : "bg-white/95 border-slate-200 text-indigo-700"
                         }`}
                         title={activeResult.sampleName}
                       >
-                        {activeResult.sampleName}
+                        <span className="truncate">{activeResult.sampleName}</span>
                       </div>
                       <div
                         className="relative h-[24px] shrink-0"
@@ -2174,9 +2245,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
 
                     {/* Row 6: Sample Translations */}
                     {showTranslations && samplePills.length > 0 && (
-                      <div className="flex items-center mt-1">
+                      <div className="flex items-stretch mt-1">
                         <div
-                          className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 text-[10.5px] font-sans font-medium border-r ${
+                          className={`sticky left-0 z-20 w-28 h-[20px] shrink-0 px-2.5 flex items-center text-[10.5px] font-sans font-medium border-r ${
                             isDark
                               ? "bg-[#0B0E16]/95 border-white/10 text-slate-400"
                               : "bg-white/95 border-slate-200 text-slate-500"
@@ -2205,7 +2276,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                     : baseCol.bg,
                                   color: pill.changed ? "#FFFFFF" : baseCol.fg,
                                 }}
-                                className={`absolute top-0 h-[18px] rounded-[4px] flex items-center justify-center text-[10.5px] font-bold leading-none ${
+                                className={`absolute top-[1px] h-[18px] rounded-[4px] flex items-center justify-center text-[10.5px] font-bold leading-none ${
                                   pill.changed ? "ring-1 ring-red-300" : "opacity-85"
                                 }`}
                               >
@@ -2219,9 +2290,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
 
                     {/* Row 7: Sample Features (if sample carried .gbk/.dna annotations, always labeled!) */}
                     {showSampleFeatures && sampleFeatureLaneCount > 0 && (
-                      <div className="flex items-start mt-1.5">
+                      <div className="flex items-stretch mt-1.5">
                         <div
-                          className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 py-0.5 text-[10.5px] font-sans font-semibold border-r ${
+                          className={`sticky left-0 z-20 w-28 shrink-0 self-stretch px-2.5 pt-0.5 text-[10.5px] font-sans font-semibold border-r ${
                             isDark
                               ? "bg-[#0B0E16]/95 border-white/10 text-indigo-300/80"
                               : "bg-white/95 border-slate-200 text-indigo-700"
@@ -2245,7 +2316,20 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                               COL_WIDTH_PX,
                               (feat.colEnd - feat.colStart) * COL_WIDTH_PX - 2,
                             );
+                            const right = left + width;
                             const isNarrow = width < 96;
+                            const visBarStart = Math.max(left, scrollLeft);
+                            const visBarEnd = Math.min(right, scrollLeft + viewportWidth);
+                            const labelCenterPx =
+                              visBarEnd > visBarStart
+                                ? Math.max(
+                                    Math.min(width / 2, 44),
+                                    Math.min(
+                                      Math.max(width / 2, width - 44),
+                                      (visBarStart + visBarEnd) / 2 - left,
+                                    ),
+                                  )
+                                : width / 2;
                             return (
                               <div
                                 key={feat.id}
@@ -2257,17 +2341,19 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   backgroundColor: `${feat.color}30`,
                                   borderColor: `${feat.color}AA`,
                                 }}
-                                className={`absolute h-[19px] rounded border px-1.5 flex items-center font-sans text-[10.5px] font-semibold ${
-                                  isNarrow ? "overflow-visible z-10" : "overflow-hidden"
+                                className={`absolute h-[19px] rounded border flex items-center font-sans text-[10.5px] font-semibold ${
+                                  isNarrow ? "overflow-visible z-10 px-1" : "overflow-hidden"
                                 }`}
                               >
                                 <span
-                                  className={`${
+                                  className={
                                     isNarrow
                                       ? "whitespace-nowrap px-1 rounded shadow-xs"
-                                      : "sticky left-[118px] whitespace-nowrap"
-                                  }`}
+                                      : "absolute top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap truncate px-1.5"
+                                  }
                                   style={{
+                                    left: isNarrow ? undefined : `${labelCenterPx}px`,
+                                    maxWidth: isNarrow ? undefined : `${Math.max(48, width - 8)}px`,
                                     color: isDark ? "#F8FAFC" : "#0F172A",
                                     backgroundColor: isNarrow
                                       ? isDark
@@ -2290,9 +2376,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                 )}
 
                 {/* Bottom Reference Coordinate Ruler */}
-                <div className="flex items-center mt-2">
+                <div className="flex items-stretch mt-2">
                   <div
-                    className={`sticky left-0 z-20 w-28 shrink-0 px-2.5 text-[10px] font-sans border-r ${
+                    className={`sticky left-0 z-20 w-28 h-[18px] shrink-0 px-2.5 flex items-center text-[10px] font-sans border-r border-t ${
                       isDark
                         ? "bg-[#0B0E16]/95 border-white/10 text-slate-500"
                         : "bg-white/95 border-slate-200 text-slate-400"
