@@ -251,6 +251,7 @@ export function App() {
   const openLimsEntity = useWorkbenchStore((s) => s.openLimsEntity);
   const wave1ToolsOpen = useWorkbenchStore((s) => s.wave1ToolsOpen);
   const wave1ToolsTab = useWorkbenchStore((s) => s.wave1ToolsTab);
+  const openWave1Tools = useWorkbenchStore((s) => s.openWave1Tools);
   const closeWave1Tools = useWorkbenchStore((s) => s.closeWave1Tools);
   const wave2StudioOpen = useWorkbenchStore((s) => s.wave2StudioOpen);
   const wave2StudioTab = useWorkbenchStore((s) => s.wave2StudioTab);
@@ -1910,7 +1911,7 @@ export function App() {
         onClose={() => setNewConstructOpen(false)}
         onCreate={(opts) => createNewConstruct(opts)}
         onImportFiles={(files) => void importFiles(files)}
-        onOpenFetchPalette={() => setCommandPaletteOpen(true)}
+        onOpenFetchPalette={() => openWave1Tools("databases")}
       />
 
       <QuickStartModal

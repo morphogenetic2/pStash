@@ -50,6 +50,24 @@ describe("Public database fetchers hardening", () => {
       text: validFasta,
     }));
     expect(ok.construct.sequence).toBe("TTGACGGCTAGCTCAGTCCTAGGTACAGTGCTAGC");
+
+    // Official iGEM Registry v1 JSON API
+    const v1Json = JSON.stringify({
+      name: "BBa_E0040",
+      slug: "bba-e0040",
+      title: "GFP",
+      description: "Green fluorescent protein",
+      sequence: "atgcgtaaaggagaagaacttttcactggagttgtc",
+      role: { label: "CDS" },
+      topology: { label: "Linear" },
+    });
+    const okJson = await fetchIgemPart("BBa_E0040", async (req) => {
+      expect(req.url).toContain("api.registry.igem.org/v1/parts/slugs/bba-e0040");
+      return { status: 200, ok: true, text: v1Json };
+    });
+    expect(okJson.construct.name).toBe("BBa_E0040");
+    expect(okJson.construct.sequence).toBe("ATGCGTAAAGGAGAAGAACTTTTCACTGGAGTTGTC");
+    expect(okJson.construct.features[0]?.type).toBe("CDS");
   });
 
   it("P1: NCBI fetchers report HTTP 429 rate-limit explicitly instead of 'not found'", async () => {

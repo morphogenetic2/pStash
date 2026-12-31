@@ -152,6 +152,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const setNewConstructOpen = useWorkbenchStore((s) => s.setNewConstructOpen);
   const setMigrationWizardOpen = useWorkbenchStore((s) => s.setMigrationWizardOpen);
   const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
+  const openWave1Tools = useWorkbenchStore((s) => s.openWave1Tools);
   const setFindBarOpen = useWorkbenchStore((s) => s.setFindBarOpen);
   const setRightInspectorTab = useWorkbenchStore((s) => s.setRightInspectorTab);
   const primerHybridization = useWorkbenchStore((s) => s.primerHybridization);
@@ -1202,7 +1203,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setCommandPaletteOpen(true)}
+            onClick={() => openWave1Tools("databases")}
             className={`h-8 px-3 rounded-lg text-xs font-medium border flex items-center gap-1.5 cursor-pointer ${
               isDark
                 ? "bg-[#1A1E2B] border-white/10 text-slate-200 hover:bg-white/10"

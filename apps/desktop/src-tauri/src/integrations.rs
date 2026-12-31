@@ -44,6 +44,7 @@ const ALLOWED_HTTPS_HOSTS: &[&str] = &[
     "media.addgene.org",
     "rest.uniprot.org",
     "rest.ensembl.org",
+    "api.registry.igem.org",
     "parts.igem.org",
     "data.rcsb.org",
     "files.rcsb.org",

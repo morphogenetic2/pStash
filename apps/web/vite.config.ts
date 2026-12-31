@@ -40,5 +40,12 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: false,
+    proxy: {
+      "/__proxy/igem": {
+        target: "https://api.registry.igem.org",
+        changeOrigin: true,
+        rewrite: (p) => p.replace(/^\/__proxy\/igem/, ""),
+      },
+    },
   },
 });

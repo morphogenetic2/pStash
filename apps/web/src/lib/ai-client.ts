@@ -609,7 +609,15 @@ export function createIntegrationTransport(): HttpTransport {
       req.bodyBase64 !== undefined
         ? new Uint8Array(base64ToBytes(req.bodyBase64))
         : req.body;
-    const resp = await workbenchFetch(req.url, {
+    // In Vite dev mode, proxy CORS-restricted public bio APIs (e.g. official iGEM Registry v1 API)
+    const isViteDev =
+      typeof import.meta !== "undefined" &&
+      Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
+    const fetchUrl =
+      isViteDev && req.url.startsWith("https://api.registry.igem.org/")
+        ? `/__proxy/igem/${req.url.slice("https://api.registry.igem.org/".length)}`
+        : req.url;
+    const resp = await workbenchFetch(fetchUrl, {
       method: req.method,
       headers: req.headers,
       body: rawBody,

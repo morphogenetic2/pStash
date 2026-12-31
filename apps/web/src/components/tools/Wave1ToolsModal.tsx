@@ -617,7 +617,23 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
         });
       }
     } catch (err) {
-      setDbError(err instanceof Error ? err.message : String(err));
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      if (
+        dbSource === "addgene" &&
+        (/failed to fetch/i.test(rawMsg) ||
+          /no downloadable genbank or full sequence/i.test(rawMsg) ||
+          /networkerror/i.test(rawMsg))
+      ) {
+        setDbError(
+          "Addgene blocks direct browser fetches (CORS) and now requires signing into a free Addgene account to download plasmid sequences. Open the Addgene sequences page below, download the .dna or .gbk file, and drop it directly onto pStash.",
+        );
+      } else if (dbSource === "igem" && /failed to fetch|networkerror/i.test(rawMsg)) {
+        setDbError(
+          "iGEM Registry blocked the browser CORS request. If you just updated Vite config, restart the dev server (npm run dev) or use the Tauri desktop app.",
+        );
+      } else {
+        setDbError(rawMsg);
+      }
     } finally {
       setDbLoading(false);
     }
@@ -1008,14 +1024,41 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
 
               {dbError && (
                 <div
-                  className={`p-3 rounded-lg border flex items-start gap-2 ${
+                  className={`p-3 rounded-lg border flex flex-col gap-2 ${
                     isDark
                       ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
                       : "border-rose-300 bg-rose-50 text-rose-800"
                   }`}
                 >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
-                  <span>{dbError}</span>
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                    <span>{dbError}</span>
+                  </div>
+                  {dbSource === "addgene" && (() => {
+                    const idMatch =
+                      /^(?:addgene\s*)?#?(\d{4,7})$/i.exec(dbQuery.trim()) ??
+                      /addgene\.org\/(\d{4,7})/i.exec(dbQuery.trim());
+                    const addgeneUrl = idMatch
+                      ? `https://www.addgene.org/${idMatch[1]}/sequences/`
+                      : "https://www.addgene.org/search/catalog/plasmids/";
+                    return (
+                      <div className="pl-6">
+                        <ExternalLinkAnchor
+                          href={addgeneUrl}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                            isDark
+                              ? "border-indigo-400/40 bg-indigo-500/20 text-indigo-200 hover:bg-indigo-500/30"
+                              : "border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-50"
+                          }`}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          {idMatch
+                            ? `Open Addgene #${idMatch[1]} Sequences`
+                            : "Open Addgene Catalog"}
+                        </ExternalLinkAnchor>
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

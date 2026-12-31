@@ -598,6 +598,9 @@ export async function fetchAddgenePlasmid(
 
 /**
  * Fetch an iGEM Registry BioBrick part (`BBa_J23100`, `BBa_E0040`, etc.).
+ *
+ * Uses the official modern iGEM Registry v1 JSON API (`api.registry.igem.org/v1/parts/slugs/<slug>`),
+ * falling back to the legacy `parts.igem.org` FASTA endpoint if needed.
  */
 export async function fetchIgemPart(
   partName: string,
@@ -607,6 +610,118 @@ export async function fetchIgemPart(
   if (!clean) {
     throw new Error("iGEM part name must not be empty.");
   }
+
+  const slug = clean.toLowerCase().replace(/_/g, "-");
+  const parseV1Json = (rawText: string): PublicDbFetchResult | null => {
+    try {
+      const data = JSON.parse(rawText) as {
+        name?: string;
+        slug?: string;
+        title?: string;
+        description?: string;
+        sequence?: string;
+        role?: { label?: string };
+        topology?: { label?: string };
+      } | null;
+      if (!data || typeof data !== "object" || typeof data.sequence !== "string") {
+        return null;
+      }
+      const seq = data.sequence.toUpperCase().replace(/[^ACGTN]/g, "");
+      if (seq.length === 0) return null;
+
+      const partTitle = (data.name || clean).trim();
+      const descParts = [data.title?.trim(), data.description?.trim()].filter(Boolean);
+      const isCircular =
+        typeof data.topology?.label === "string" &&
+        data.topology.label.toLowerCase().includes("circular");
+      const roleLabel = data.role?.label?.toLowerCase() ?? "";
+      const featType: Feature["type"] = roleLabel.includes("promot")
+        ? "promoter"
+        : roleLabel.includes("terminat")
+          ? "terminator"
+          : roleLabel.includes("rbs") || roleLabel.includes("ribosome")
+            ? "RBS"
+            : roleLabel.includes("cds") || roleLabel.includes("coding")
+              ? "CDS"
+              : roleLabel.includes("report")
+                ? "reporter"
+                : roleLabel.includes("origin")
+                  ? "rep_origin"
+                  : "misc_feature";
+
+      const construct = createBaseConstruct({
+        name: partTitle,
+        description: descParts.join(" — ") || `iGEM Registry part ${partTitle}`,
+        sequence: seq,
+        topology: isCircular ? "circular" : "linear",
+        moleculeType: "dsDNA",
+        sourceFormat: "fasta",
+        tags: ["igem", partTitle],
+      });
+      construct.features = [
+        {
+          id: `igem-${slug}`,
+          name: partTitle,
+          type: featType,
+          segments: [{ start: 0, end: seq.length }],
+          strand: 1,
+          color:
+            featType === "promoter"
+              ? "#F59E0B"
+              : featType === "terminator"
+                ? "#EF4444"
+                : featType === "CDS" || featType === "reporter"
+                  ? "#10B981"
+                  : "#6366F1",
+          notes: descParts.join(" — ") || undefined,
+        },
+      ];
+      return {
+        source: "igem",
+        accession: partTitle,
+        construct,
+        externalUrl: `https://registry.igem.org/parts/${encodeURIComponent(data.slug || slug)}`,
+      };
+    } catch {
+      return null;
+    }
+  };
+
+  // 1. Primary: Official iGEM Registry v1 API
+  let lastStatus = 0;
+  try {
+    const v1Res = await transport({
+      url: `https://api.registry.igem.org/v1/parts/slugs/${encodeURIComponent(slug)}`,
+      method: "GET",
+      headers: { Accept: "application/json" },
+    });
+    lastStatus = v1Res.status;
+    if (v1Res.ok) {
+      const trimmed = v1Res.text.trimStart();
+      if (trimmed.startsWith("{")) {
+        const parsedJson = parseV1Json(v1Res.text);
+        if (parsedJson) return parsedJson;
+      } else if (trimmed.startsWith(">")) {
+        const parsed = parseFasta(v1Res.text);
+        if (parsed.length > 0 && parsed[0].sequence.length > 0) {
+          const construct = parsed[0];
+          construct.name = clean;
+          construct.topology = "linear";
+          construct.metadata.tags = [...new Set([...construct.metadata.tags, "igem", clean])];
+          return {
+            source: "igem",
+            accession: clean,
+            construct,
+            externalUrl: `https://registry.igem.org/parts/${encodeURIComponent(slug)}`,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fall through to legacy endpoint check or final error
+  }
+
+  // 2. Fallback: Legacy parts.igem.org FASTA endpoint
   const res = await transport({
     url: `https://parts.igem.org/fasta/parts/${encodeURIComponent(clean)}`,
     method: "GET",
@@ -617,7 +732,7 @@ export async function fetchIgemPart(
     /^<(!doctype|html|head|body|script|div)\b/i.test(trimmed) ||
     /<html[\s>]/i.test(res.text.slice(0, 1024));
   if (!res.ok || looksLikeHtml || !trimmed.startsWith(">")) {
-    throw new Error(`iGEM part "${clean}" not found (HTTP ${res.status})`);
+    throw new Error(`iGEM part "${clean}" not found (HTTP ${res.status || lastStatus})`);
   }
   const parsed = parseFasta(res.text);
   if (parsed.length === 0 || parsed[0].sequence.length === 0) {
@@ -631,6 +746,6 @@ export async function fetchIgemPart(
     source: "igem",
     accession: clean,
     construct,
-    externalUrl: `https://parts.igem.org/Part:${encodeURIComponent(clean)}`,
+    externalUrl: `https://registry.igem.org/parts/${encodeURIComponent(slug)}`,
   };
 }
