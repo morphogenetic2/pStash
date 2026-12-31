@@ -1144,13 +1144,41 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
 
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <h3 className={`text-xs font-semibold uppercase tracking-wider ${t.textSecondary}`}>
                     Generated Tailed PCR Primers ({simulation.result.primers.length})
                   </h3>
                   <span className={`text-[11px] ${t.textMuted}`}>
                     (<span className={t.isDark ? "text-cyan-300" : "text-cyan-700 font-medium"}>Cyan</span> = 5&apos; Gibson overlap tail)
                   </span>
+                  {simulation.result.primerSpecificity &&
+                    simulation.result.primerSpecificity.length > 0 && (() => {
+                      const offTargetPrimers = simulation.result.primerSpecificity.filter(
+                        (s) => s.offTargetSites.length > 0,
+                      );
+                      return offTargetPrimers.length === 0 ? (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${
+                            t.isDark
+                              ? "border-emerald-500/30 bg-emerald-500/15 text-emerald-300"
+                              : "border-emerald-200 bg-emerald-50 text-emerald-800"
+                          }`}
+                        >
+                          ✓ All unique on parent templates
+                        </span>
+                      ) : (
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                            t.isDark
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                              : "border-amber-300 bg-amber-50 text-amber-800"
+                          }`}
+                        >
+                          ⚠ {offTargetPrimers.length} primer
+                          {offTargetPrimers.length === 1 ? "" : "s"} with off-target template sites
+                        </span>
+                      );
+                    })()}
                 </div>
                 <button
                   type="button"
@@ -1167,6 +1195,7 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
               </div>
               <PrimerTable
                 primers={simulation.result.primers}
+                primerSpecificity={simulation.result.primerSpecificity}
                 polymerase={polymerase}
                 theme={theme}
               />

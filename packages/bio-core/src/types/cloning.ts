@@ -50,6 +50,37 @@ export interface PrimerOrderEntry {
   notes?: string;
 }
 
+export interface PrimerTemplateOffTargetHit {
+  /** 0-indexed start coordinate on the original parent template construct. */
+  start: number;
+  /** 0-indexed exclusive end coordinate on the original parent template construct. */
+  end: number;
+  strand: 1 | -1;
+  /** Number of 3'-anchored bases matched on the parent template. */
+  matchLength: number;
+  mismatches: number;
+  /** Estimated annealing Tm (°C) at the off-target site. */
+  annealingTm: number;
+}
+
+export interface PrimerTemplateSpecificity {
+  /** Matches `Primer.name` in `CloningResult.primers`. */
+  primerName: string;
+  /** Assembly part label (e.g. "sfGFP"). */
+  partLabel: string;
+  /** Original parent template construct name. */
+  templateName: string;
+  /** Total productive 3'-anchored binding sites on the original parent template (1 = unique). */
+  totalBindingSites: number;
+  /** Intended binding site start on the parent template (0-indexed). */
+  intendedStart: number;
+  intendedStrand: 1 | -1;
+  /** Secondary / off-target binding sites found elsewhere on the original parent template. */
+  offTargetSites: PrimerTemplateOffTargetHit[];
+  /** Predicted spurious PCR product sizes (bp) if an off-target site pairs with a partner primer on the parent template. */
+  spuriousAmpliconSizesBp: number[];
+}
+
 export interface CloningResult {
   construct: Construct;
   primers: Primer[];
@@ -60,6 +91,8 @@ export interface CloningResult {
   protocolMarkdown: string;
   /** Optional Golden Gate fidelity report when produced by Golden Gate cloning. */
   goldenGateReport?: GoldenGateFidelityReport;
+  /** Optional per-primer binding specificity audit against each part's original parent template. */
+  primerSpecificity?: PrimerTemplateSpecificity[];
 }
 
 export interface RestrictionCloningOptions {

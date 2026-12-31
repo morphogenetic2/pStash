@@ -880,6 +880,52 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
             }
           },
         });
+
+        const seqLen = construct.sequence.length;
+        if (selectedSeq.length < seqLen) {
+          const isWrapping =
+            activeRange.wrapsOrigin ??
+            (construct.topology === "circular" && activeRange.start > activeRange.end);
+          let invertedRange: SequenceSelection | null = null;
+          if (isWrapping) {
+            invertedRange = {
+              start: activeRange.end,
+              end: activeRange.start,
+              wrapsOrigin: false,
+            };
+          } else if (activeRange.start === 0 && activeRange.end < seqLen) {
+            invertedRange = {
+              start: activeRange.end,
+              end: seqLen,
+              wrapsOrigin: false,
+            };
+          } else if (activeRange.start > 0 && activeRange.end === seqLen) {
+            invertedRange = {
+              start: 0,
+              end: activeRange.start,
+              wrapsOrigin: false,
+            };
+          } else if (construct.topology === "circular") {
+            invertedRange = {
+              start: activeRange.end,
+              end: activeRange.start,
+              wrapsOrigin: true,
+            };
+          }
+
+          if (invertedRange) {
+            const invertedLen = seqLen - selectedSeq.length;
+            const nextSel = invertedRange;
+            items.push({
+              id: "invert-selection",
+              label: `Invert Selection (${invertedLen.toLocaleString()} ${unit})`,
+              icon: <ArrowLeftRight className="w-3.5 h-3.5" />,
+              onSelect: () => {
+                setSelection(nextSel);
+              },
+            });
+          }
+        }
       }
       items.push({
         id: "copy-sel",

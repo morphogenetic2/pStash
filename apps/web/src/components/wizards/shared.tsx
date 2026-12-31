@@ -11,6 +11,7 @@ import {
   type Primer,
   type PrimerOrderEntry,
   type PrimerOrderFormat,
+  type PrimerTemplateSpecificity,
   type SecondaryStructureResult,
   type TargetOrganism,
 } from "@pstash/bio-core";
@@ -478,6 +479,8 @@ interface PrimerTableProps {
   polymerase?: PolymeraseId;
   theme: "dark" | "light";
   compact?: boolean;
+  /** Optional per-primer binding specificity report against original parent templates. */
+  primerSpecificity?: PrimerTemplateSpecificity[];
 }
 
 export const PrimerTable: React.FC<PrimerTableProps> = ({
@@ -485,10 +488,22 @@ export const PrimerTable: React.FC<PrimerTableProps> = ({
   polymerase = "q5",
   theme,
   compact = false,
+  primerSpecificity,
 }) => {
   const t = getWizardTheme(theme);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
+
+  const specificityByPrimerName = useMemo(() => {
+    const map = new Map<string, PrimerTemplateSpecificity>();
+    if (primerSpecificity) {
+      for (const s of primerSpecificity) {
+        map.set(s.primerName, s);
+      }
+    }
+    return map;
+  }, [primerSpecificity]);
+  const hasSpecificity = specificityByPrimerName.size > 0;
 
   useEffect(() => {
     return () => {
@@ -549,13 +564,34 @@ export const PrimerTable: React.FC<PrimerTableProps> = ({
               <th className="py-2 px-2.5 text-right">Full Tm</th>
               <th className="py-2 px-2.5 text-right">GC%</th>
               <th className="py-2 px-3">Hairpin / Dimer (kcal/mol)</th>
+              {hasSpecificity && <th className="py-2 px-3">Template</th>}
               <th className="py-2 px-2 text-right">
                 <span className="sr-only">Copy</span>
               </th>
             </tr>
           </thead>
           <tbody className={`divide-y ${t.isDark ? "divide-white/6" : "divide-slate-200/80"}`}>
-            {analyzed.map(({ primer, sec, tailSeq, annealSeq }) => (
+            {analyzed.map(({ primer, sec, tailSeq, annealSeq }) => {
+              const spec = specificityByPrimerName.get(primer.name);
+              const offCount = spec?.offTargetSites.length ?? 0;
+              const hasSpuriousPcr = (spec?.spuriousAmpliconSizesBp.length ?? 0) > 0;
+              const specTooltip = spec
+                ? offCount === 0
+                  ? `Unique binding site on template "${spec.templateName}" (${spec.intendedStart + 1} bp, ${spec.intendedStrand === 1 ? "+" : "−"} strand)`
+                  : [
+                      `${spec.totalBindingSites} binding sites on template "${spec.templateName}":`,
+                      ...spec.offTargetSites.slice(0, 5).map(
+                        (h) =>
+                          `• Off-target @ ${h.start + 1} bp (${h.strand === 1 ? "+" : "−"}), ${h.matchLength} bp 3' match${h.mismatches > 0 ? ` (${h.mismatches} mm)` : ""}, Tm ${h.annealingTm.toFixed(1)}°C`,
+                      ),
+                      ...(hasSpuriousPcr
+                        ? [
+                            `Predicted spurious PCR band(s): ${spec.spuriousAmpliconSizesBp.map((s) => `${s.toLocaleString()} bp`).join(", ")}`,
+                          ]
+                        : []),
+                    ].join("\n")
+                : "";
+              return (
               <tr
                 key={primer.id}
                 className={`${t.tableRowHover} transition-colors ${compact ? "text-[11px]" : "text-xs"}`}
@@ -632,6 +668,50 @@ export const PrimerTable: React.FC<PrimerTableProps> = ({
                     </span>
                   </div>
                 </td>
+                {hasSpecificity && (
+                  <td className="py-2 px-3 whitespace-nowrap">
+                    {spec ? (
+                      <div className="space-y-0.5">
+                        <span
+                          title={specTooltip}
+                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                            offCount === 0
+                              ? t.isDark
+                                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                : "bg-emerald-50 text-emerald-800 border-emerald-300"
+                              : hasSpuriousPcr
+                                ? t.isDark
+                                  ? "bg-rose-500/20 text-rose-200 border-rose-500/40"
+                                  : "bg-rose-50 text-rose-800 border-rose-300"
+                                : t.isDark
+                                  ? "bg-amber-500/20 text-amber-200 border-amber-500/40"
+                                  : "bg-amber-50 text-amber-800 border-amber-300"
+                          }`}
+                        >
+                          {offCount === 0
+                            ? "✓ Unique"
+                            : `⚠ ${spec.totalBindingSites} sites${hasSpuriousPcr ? " · PCR!" : ""}`}
+                        </span>
+                        {offCount > 0 && (
+                          <div
+                            className={`text-[10px] font-mono ${
+                              t.isDark ? "text-amber-300/85" : "text-amber-800"
+                            }`}
+                          >
+                            @{spec.offTargetSites[0].start + 1} bp (
+                            {spec.offTargetSites[0].strand === 1 ? "+" : "−"}) ·{" "}
+                            {spec.offTargetSites[0].annealingTm.toFixed(0)}°C
+                            {hasSpuriousPcr
+                              ? ` · ~${spec.spuriousAmpliconSizesBp[0].toLocaleString()} bp`
+                              : ""}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <span className={t.textMuted}>—</span>
+                    )}
+                  </td>
+                )}
                 <td className="py-2 px-2 text-right">
                   <button
                     type="button"
@@ -652,7 +732,8 @@ export const PrimerTable: React.FC<PrimerTableProps> = ({
                   </button>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>

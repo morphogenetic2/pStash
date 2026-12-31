@@ -13,15 +13,19 @@ import type {
   GibsonOptions,
   JunctionPreview,
   PrimerOrderEntry,
+  PrimerTemplateOffTargetHit,
+  PrimerTemplateSpecificity,
 } from "../types/cloning";
 import type {
+  Construct,
   Feature,
   HistorySourceSpan,
   Primer,
 } from "../types/construct";
-import type { ThermoParams } from "../types/thermo";
+import type { PrimerBindingSite, ThermoParams } from "../types/thermo";
 import { gcContent, reverseComplement } from "../sequence/iupac";
 import { designPcrPrimers } from "../thermodynamics/primer-design";
+import { findPrimerBindingSites } from "../thermodynamics/primer-hybridization";
 import { analyzeSecondaryStructure } from "../thermodynamics/secondary-structure";
 import { calculateTm } from "../thermodynamics/tm";
 import { generateBenchProtocol } from "../export/protocol";
@@ -182,6 +186,168 @@ export interface ExtendedGibsonOptions extends GibsonOptions {
   primerCache?: Map<string, GibsonPrimerCacheEntry>;
 }
 
+function circularDist(a: number, b: number, len: number): number {
+  if (len <= 0) return Math.abs(a - b);
+  const d = Math.abs((((a % len) + len) % len) - (((b % len) + len) % len));
+  return Math.min(d, len - d);
+}
+
+function bindingSiteThreePrimePos(site: PrimerBindingSite, seqLen: number): number {
+  if (seqLen <= 0) return 0;
+  return site.strand === 1
+    ? ((site.end % seqLen) + seqLen) % seqLen
+    : ((site.start % seqLen) + seqLen) % seqLen;
+}
+
+function computeConvergingAmpliconBp(
+  fwdSite: PrimerBindingSite,
+  revSite: PrimerBindingSite,
+  seqLen: number,
+  isCircular: boolean,
+): number | null {
+  if (fwdSite.strand !== 1 || revSite.strand !== -1 || seqLen <= 0) return null;
+  if (isCircular) {
+    const dist = ((revSite.end - fwdSite.start) % seqLen + seqLen) % seqLen;
+    return dist === 0 ? seqLen : dist;
+  }
+  const dist = revSite.end - fwdSite.start;
+  return dist > 0 ? dist : null;
+}
+
+function auditGibsonPairOnParentTemplate(
+  parentConstruct: Construct,
+  partLabel: string,
+  parentStart: number,
+  parentEnd: number,
+  reversed: boolean,
+  fwdPrimer: Primer,
+  fwdAnnealLen: number,
+  revPrimer: Primer,
+  revAnnealLen: number,
+  thermo: ThermoParams,
+): {
+  fwdSpec: PrimerTemplateSpecificity;
+  revSpec: PrimerTemplateSpecificity;
+  warnings: string[];
+} {
+  const parentLen = parentConstruct.sequence.length;
+  const isCircular = parentConstruct.topology === "circular";
+  const scanOpts = {
+    min3PrimeMatch: 12,
+    allowSingleIsolatedMismatch: true,
+    minTmC: 35,
+    show5PrimeBindingSites: false,
+    polymerase: thermo.polymerase ?? "q5",
+  };
+
+  const fwdSites = findPrimerBindingSites(parentConstruct, fwdPrimer.sequence, scanOpts);
+  const revSites = findPrimerBindingSites(parentConstruct, revPrimer.sequence, scanOpts);
+
+  const intendedFwdStrand: 1 | -1 = reversed ? -1 : 1;
+  const intendedRevStrand: 1 | -1 = reversed ? 1 : -1;
+
+  // Intended 3' anchor coordinate on the parent construct
+  const intendedFwd3Prime = !reversed
+    ? ((parentStart + fwdAnnealLen) % parentLen + parentLen) % parentLen
+    : ((parentEnd - fwdAnnealLen) % parentLen + parentLen) % parentLen;
+  const intendedRev3Prime = !reversed
+    ? ((parentEnd - revAnnealLen) % parentLen + parentLen) % parentLen
+    : ((parentStart + revAnnealLen) % parentLen + parentLen) % parentLen;
+
+  const isIntendedSite = (
+    site: PrimerBindingSite,
+    intendedStrand: 1 | -1,
+    intended3Prime: number,
+  ): boolean => {
+    if (site.strand !== intendedStrand) return false;
+    const site3 = bindingSiteThreePrimePos(site, parentLen);
+    return circularDist(site3, intended3Prime, parentLen) <= 2;
+  };
+
+  const toHit = (site: PrimerBindingSite): PrimerTemplateOffTargetHit => ({
+    start: site.start,
+    end: site.end,
+    strand: site.strand,
+    matchLength: site.annealingSequence.length,
+    mismatches: site.mismatches,
+    annealingTm: Number(site.annealingTm.toFixed(1)),
+  });
+
+  const fwdOffSites = fwdSites.filter(
+    (s) => !isIntendedSite(s, intendedFwdStrand, intendedFwd3Prime),
+  );
+  const revOffSites = revSites.filter(
+    (s) => !isIntendedSite(s, intendedRevStrand, intendedRev3Prime),
+  );
+
+  // Detect any spurious PCR amplicons (50..15,000 bp) involving an off-target binding site
+  const collectSpuriousSizes = (
+    offSites: PrimerBindingSite[],
+    partnerAllSites: PrimerBindingSite[],
+    ownAllSites: PrimerBindingSite[],
+  ): number[] => {
+    if (offSites.length === 0) return [];
+    const sizes = new Set<number>();
+    const allPartners = [...partnerAllSites, ...ownAllSites];
+    for (const off of offSites) {
+      for (const other of allPartners) {
+        if (other === off) continue;
+        const size =
+          off.strand === 1 && other.strand === -1
+            ? computeConvergingAmpliconBp(off, other, parentLen, isCircular)
+            : other.strand === 1 && off.strand === -1
+              ? computeConvergingAmpliconBp(other, off, parentLen, isCircular)
+              : null;
+        if (size !== null && size >= 50 && size <= 15_000) {
+          sizes.add(size);
+        }
+      }
+    }
+    return Array.from(sizes).sort((a, b) => a - b).slice(0, 4);
+  };
+
+  const fwdSpurious = collectSpuriousSizes(fwdOffSites, revSites, fwdSites);
+  const revSpurious = collectSpuriousSizes(revOffSites, fwdSites, revSites);
+
+  const fwdSpec: PrimerTemplateSpecificity = {
+    primerName: fwdPrimer.name,
+    partLabel,
+    templateName: parentConstruct.name,
+    totalBindingSites: Math.max(1, 1 + fwdOffSites.length),
+    intendedStart: !reversed ? parentStart : ((parentEnd - fwdAnnealLen) % parentLen + parentLen) % parentLen,
+    intendedStrand: intendedFwdStrand,
+    offTargetSites: fwdOffSites.map(toHit),
+    spuriousAmpliconSizesBp: fwdSpurious,
+  };
+
+  const revSpec: PrimerTemplateSpecificity = {
+    primerName: revPrimer.name,
+    partLabel,
+    templateName: parentConstruct.name,
+    totalBindingSites: Math.max(1, 1 + revOffSites.length),
+    intendedStart: !reversed ? ((parentEnd - revAnnealLen) % parentLen + parentLen) % parentLen : parentStart,
+    intendedStrand: intendedRevStrand,
+    offTargetSites: revOffSites.map(toHit),
+    spuriousAmpliconSizesBp: revSpurious,
+  };
+
+  const auditWarnings: string[] = [];
+  for (const spec of [fwdSpec, revSpec]) {
+    if (spec.offTargetSites.length > 0) {
+      const top = spec.offTargetSites[0];
+      const spuriousNote =
+        spec.spuriousAmpliconSizesBp.length > 0
+          ? `; risk of ~${spec.spuriousAmpliconSizesBp[0].toLocaleString()} bp spurious PCR product`
+          : "";
+      auditWarnings.push(
+        `[${partLabel}] ${spec.primerName} has ${spec.offTargetSites.length} off-target binding site(s) on template "${parentConstruct.name}" (e.g. ${top.start + 1} bp ${top.strand === 1 ? "+" : "−"}, ${top.matchLength} bp match, Tm ${top.annealingTm.toFixed(1)}°C${spuriousNote}).`,
+      );
+    }
+  }
+
+  return { fwdSpec, revSpec, warnings: auditWarnings };
+}
+
 function sliceAssembledSpan(seq: string, start: number, end: number): string {
   if (start <= end) return seq.slice(start, end);
   return seq.slice(start) + seq.slice(0, end);
@@ -317,6 +483,7 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
   const sourceSpans: HistorySourceSpan[] = [];
   const designedPrimers: Primer[] = [];
   const primerOrders: PrimerOrderEntry[] = [];
+  const primerSpecificity: PrimerTemplateSpecificity[] = [];
   const ampliconSequences: string[] = [];
 
   for (let i = 0; i < numParts; i++) {
@@ -429,8 +596,17 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
     let revFullTm: number;
     let pairWarnings: string[] = [];
 
+    const parentSeq = ep.part.construct.sequence.toUpperCase();
+    const useFullParentTemplate =
+      !ep.reversed &&
+      !ep.wrapsOrigin &&
+      ep.parentStart >= 0 &&
+      ep.parentEnd > ep.parentStart &&
+      ep.parentEnd <= parentSeq.length &&
+      parentSeq.length > ep.sequence.length;
+
     const cacheKey = options.primerCache
-      ? `${ep.sequence}|${fwdTail}|${revTail}|${thermo.polymerase ?? "q5"}`
+      ? `${useFullParentTemplate ? ep.part.construct.id : ""}|${ep.sequence}|${fwdTail}|${revTail}|${thermo.polymerase ?? "q5"}`
       : undefined;
     const cached = cacheKey ? options.primerCache?.get(cacheKey) : undefined;
 
@@ -445,16 +621,29 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
       revFullTm = cached.revFullTm;
       pairWarnings = cached.pairWarnings;
     } else if (ep.sequence.length >= 18) {
-      const pairs = designPcrPrimers(ep.sequence, 0, ep.sequence.length, {
-        topology: "linear",
-        namePrefix: ep.label,
-        forwardTail: fwdTail,
-        reverseTail: revTail,
-        minLength: minAnneal,
-        maxLength: maxAnneal,
-        thermo,
-        maxPairs: 1,
-      });
+      // Pass the full parent template whenever possible so `designPcrPrimers` actively
+      // penalizes off-target binding sites anywhere on the parent plasmid, not just inside the slice!
+      const pairs = useFullParentTemplate
+        ? designPcrPrimers(parentSeq, ep.parentStart, ep.parentEnd, {
+            topology: ep.part.construct.topology,
+            namePrefix: ep.label,
+            forwardTail: fwdTail,
+            reverseTail: revTail,
+            minLength: minAnneal,
+            maxLength: maxAnneal,
+            thermo,
+            maxPairs: 1,
+          })
+        : designPcrPrimers(ep.sequence, 0, ep.sequence.length, {
+            topology: "linear",
+            namePrefix: ep.label,
+            forwardTail: fwdTail,
+            reverseTail: revTail,
+            minLength: minAnneal,
+            maxLength: maxAnneal,
+            thermo,
+            maxPairs: 1,
+          });
 
       if (pairs.length > 0) {
         const best = pairs[0];
@@ -512,12 +701,6 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
 
     ampliconSequences.push(fwdTail + ep.sequence + reverseComplement(revTail, false));
 
-    for (const w of pairWarnings) {
-      if (w.includes("critical") || w.includes("hetero-dimer") || w.includes("off-target")) {
-        warnings.push(`[${ep.label}] ${w}`);
-      }
-    }
-
     const fwdName = `${ep.label}_Gib_F`;
     const revName = `${ep.label}_Gib_R`;
 
@@ -556,6 +739,34 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
       buildPrimerOrderEntry(fwdPrimer, thermo),
       buildPrimerOrderEntry(revPrimer, thermo),
     );
+
+    // Full-template thermodynamic specificity scan against the original parent plasmid
+    const specAudit = auditGibsonPairOnParentTemplate(
+      ep.part.construct,
+      ep.label,
+      ep.parentStart,
+      ep.parentEnd,
+      ep.reversed,
+      fwdPrimer,
+      fwdAnnealLen,
+      revPrimer,
+      revAnnealLen,
+      thermo,
+    );
+    primerSpecificity.push(specAudit.fwdSpec, specAudit.revSpec);
+    const hasDetailedOffTarget =
+      specAudit.fwdSpec.offTargetSites.length > 0 ||
+      specAudit.revSpec.offTargetSites.length > 0;
+    for (const w of pairWarnings) {
+      if (w.includes("critical") || w.includes("hetero-dimer")) {
+        warnings.push(`[${ep.label}] ${w}`);
+      } else if (w.includes("off-target") && !hasDetailedOffTarget) {
+        warnings.push(`[${ep.label}] ${w}`);
+      }
+    }
+    for (const w of specAudit.warnings) {
+      warnings.push(w);
+    }
   }
 
   // 4. Verify seamless amplicon overlap recombination matches assembledSeq exactly
@@ -681,5 +892,6 @@ export function cloneGibsonAssembly(options: ExtendedGibsonOptions): CloningResu
     junctions,
     warnings,
     protocolMarkdown,
+    primerSpecificity,
   };
 }
