@@ -29,12 +29,17 @@ import {
   translateFeature,
 } from "../sequence/translation";
 import type {
+  CodonOptimizationMethod,
   CodonOptimizeOptions,
   CodonOptimizeResult,
   CodonTable,
   TargetOrganism,
 } from "../types/crispr";
 import type { RestrictionEnzyme } from "../types/enzymes";
+import {
+  calculateEnc,
+  calculateGcPositions,
+} from "./codon-table-builder";
 
 declare module "../types/crispr" {
   interface CodonOptimizeOptions {
@@ -165,12 +170,12 @@ function iupacPatternToRegex(motif: string): RegExp {
 }
 
 function compileForbiddenMotifs(
-  motifs: Array<{ label: string; motif: string }>,
+  motifs: Array<{ label: string; motif: string; senseOnly?: boolean }>,
 ): CompiledForbiddenPattern[] {
   const seen = new Set<string>();
   const compiled: CompiledForbiddenPattern[] = [];
 
-  for (const { label, motif } of motifs) {
+  for (const { label, motif, senseOnly } of motifs) {
     const clean = normalizeDna(motif);
     if (clean.length === 0) continue;
 
@@ -184,15 +189,17 @@ function compileForbiddenMotifs(
       });
     }
 
-    const rc = reverseComplementIupac(clean);
-    if (!seen.has(rc)) {
-      seen.add(rc);
-      compiled.push({
-        label,
-        motif: rc,
-        regex: iupacPatternToRegex(rc),
-        length: rc.length,
-      });
+    if (!senseOnly) {
+      const rc = reverseComplementIupac(clean);
+      if (!seen.has(rc)) {
+        seen.add(rc);
+        compiled.push({
+          label,
+          motif: rc,
+          regex: iupacPatternToRegex(rc),
+          length: rc.length,
+        });
+      }
     }
   }
 
@@ -269,15 +276,38 @@ function computeGcPercent(seq: string): number {
 }
 
 function getCodonTable(
-  organism: TargetOrganism,
+  organism: TargetOrganism | (string & {}),
   override?: CodonTable,
 ): CodonTable {
   if (override) return override;
-  const table = CODON_TABLES[organism];
+  const table = (CODON_TABLES as Record<string, CodonTable | undefined>)[organism];
   if (!table) {
     throw new Error(`Unsupported target organism: "${organism}"`);
   }
   return table;
+}
+
+/**
+ * Count coding (sense) codons whose synonymous usage fraction in the target host is below `threshold` (default 0.10).
+ */
+export function countRareCodons(
+  cdsSeq: string,
+  table: CodonTable,
+  translationTable = 1,
+  threshold = 0.1,
+): number {
+  const clean = normalizeDna(cdsSeq);
+  const geneticCode = getGeneticCode(translationTable);
+  const limit = Math.floor(clean.length / 3) * 3;
+  let rare = 0;
+  for (let i = 0; i < limit; i += 3) {
+    const codon = clean.slice(i, i + 3);
+    const aa = geneticCode.codons[codon];
+    if (!aa || aa === "*") continue;
+    const frac = table.entries[codon]?.fraction ?? 0;
+    if (frac < threshold) rare++;
+  }
+  return rare;
 }
 
 /**
@@ -286,7 +316,7 @@ function getCodonTable(
  */
 export function calculateCai(
   cdsSeq: string,
-  organism: TargetOrganism,
+  organism: TargetOrganism | (string & {}),
   codonTable?: CodonTable,
   translationTable = 1,
 ): number {
@@ -324,7 +354,7 @@ export function findSilentDomesticationCandidates(
   siteStart: number,
   siteEnd: number,
   forbiddenMotifs: string[],
-  organism: TargetOrganism,
+  organism: TargetOrganism | (string & {}),
   codonTable?: CodonTable,
   translationTable = 1,
 ): SilentDomesticationCandidate[] {
@@ -890,7 +920,7 @@ export function spliceOptimizedCdsIntoConstruct(
   end: number,
   strand: 1 | -1,
   segments: FeatureSegment[],
-  organism: TargetOrganism,
+  organism: TargetOrganism | (string & {}),
   codonsChanged: number,
 ): Construct {
   const full = normalizeDna(construct.sequence);
@@ -954,8 +984,13 @@ export function optimizeCodons(
   overrides?: CodonOptimizerOverrides,
 ): CodonOptimizeResult {
   const { organism } = options;
+  const method: CodonOptimizationMethod = options.method ?? "one_aa_one_codon";
   const table = getCodonTable(organism, overrides?.codonTable);
   const enzymeLookup = overrides?.getEnzyme ?? getEnzyme;
+  const rareCodonThreshold = Math.max(
+    0,
+    Math.min(0.5, options.rareCodonThreshold ?? (method === "guided_random" ? 0.1 : 0)),
+  );
   const minGc = options.minGcPercent ?? 35;
   const maxGc = options.maxGcPercent ?? 65;
   if (
@@ -1083,12 +1118,21 @@ export function optimizeCodons(
   const originalCai = isProteinInput
     ? 0
     : calculateCai(originalSequence, organism, table, translationTable);
+  const originalEnc = isProteinInput
+    ? 0
+    : calculateEnc(originalSequence, translationTable);
+  const originalGcPositions = isProteinInput
+    ? { gc1: 0, gc2: 0, gc3: 0, overall: 0 }
+    : calculateGcPositions(originalSequence);
   const originalGcPercent = isProteinInput
     ? 0
     : Math.round(computeGcPercent(originalSequence) * 100) / 100;
+  const originalRareCodons = isProteinInput
+    ? 0
+    : countRareCodons(originalSequence, table, translationTable, 0.1);
 
   // 2. Compile forbidden restriction enzyme + custom motif patterns (both strands, IUPAC-aware)
-  const rawMotifs: Array<{ label: string; motif: string }> = [];
+  const rawMotifs: Array<{ label: string; motif: string; senseOnly?: boolean }> = [];
   for (const enzName of options.avoidEnzymes ?? []) {
     const enz = enzymeLookup(enzName);
     if (!enz) {
@@ -1102,6 +1146,13 @@ export function optimizeCodons(
     if (cleanMotif.length > 0) {
       rawMotifs.push({ label: cleanMotif, motif: cleanMotif });
     }
+  }
+  if (options.avoidShineDalgarno) {
+    rawMotifs.push({
+      label: "Shine-Dalgarno (AGGAGG)",
+      motif: "AGGAGG",
+      senseOnly: true,
+    });
   }
   const forbiddenPatterns = compileForbiddenMotifs(rawMotifs);
 
@@ -1117,7 +1168,72 @@ export function optimizeCodons(
     return syns;
   };
 
-  // 3. Pass 1: Initial high-CAI host codon assignment (preserving start & stop codons)
+  // Weighted Monte Carlo sampling proportional to host codon usage fraction (URV Guided Random)
+  const sampleWeightedSynonym = (
+    syns: string[],
+    minFraction: number,
+    minAdaptiveness = 0,
+  ): string => {
+    if (syns.length <= 1) return syns[0];
+    let pool = syns.filter((c) => {
+      const entry = table.entries[c];
+      return (
+        (entry?.fraction ?? 0) >= minFraction &&
+        (entry?.adaptiveness ?? 0) >= minAdaptiveness
+      );
+    });
+    if (pool.length === 0) pool = [syns[0]];
+    let totalW = 0;
+    const weights = pool.map((c) => {
+      const w = Math.max(1e-4, table.entries[c]?.fraction ?? 0);
+      totalW += w;
+      return w;
+    });
+    let r = rng() * totalW;
+    for (let k = 0; k < pool.length; k++) {
+      r -= weights[k];
+      if (r <= 0) return pool[k];
+    }
+    return pool[pool.length - 1];
+  };
+
+  const pickPass1Codon = (aa: string, origCodon?: string): string => {
+    const syns = sortedSynonymsForAa(aa);
+    if (syns.length === 0) return origCodon ?? "";
+
+    if (method === "guided_random") {
+      return sampleWeightedSynonym(syns, rareCodonThreshold, 0);
+    }
+
+    if (method === "intermediate") {
+      if (origCodon) {
+        const origEntry = table.entries[origCodon];
+        const origW = origEntry?.adaptiveness ?? 0;
+        const origF = origEntry?.fraction ?? 0;
+        // Preserve already well-adapted original codons to minimize sequence edits (URV Intermediate)
+        if (origW >= 0.55 && origF >= Math.max(0.1, rareCodonThreshold)) {
+          return origCodon;
+        }
+        // Upgrade suboptimal/rare codons to a high-adaptiveness synonym (w >= 0.55)
+        return sampleWeightedSynonym(syns, Math.max(0.1, rareCodonThreshold), 0.55);
+      }
+      // Protein back-translation in Intermediate mode: sample among high-adaptiveness codons (w >= 0.50)
+      return sampleWeightedSynonym(syns, Math.max(0.1, rareCodonThreshold), 0.5);
+    }
+
+    // Default: URV "One amino acid – one codon" (maximum CAI)
+    if (!origCodon) {
+      return syns[0];
+    }
+    const bestW = table.entries[syns[0]]?.adaptiveness ?? 1;
+    const nearTop = syns.filter(
+      (c) => (table.entries[c]?.adaptiveness ?? 0) >= bestW - 0.03,
+    );
+    const pickIdx = nearTop.length > 1 ? Math.floor(rng() * nearTop.length) : 0;
+    return nearTop[pickIdx];
+  };
+
+  // 3. Pass 1: Initial host codon assignment (preserving start & stop codons)
   const codons: string[] = [];
   const lockedIndices = new Set<number>();
 
@@ -1135,7 +1251,7 @@ export function optimizeCodons(
         codons.push(syns[0]);
         lockedIndices.add(i);
       } else {
-        codons.push(syns[0]);
+        codons.push(pickPass1Codon(aa));
       }
     }
   } else {
@@ -1154,15 +1270,7 @@ export function optimizeCodons(
         codons.push(orig);
         lockedIndices.add(i);
       } else {
-        // Choose optimal host codon; if near-identical top codons exist (within 0.03),
-        // break ties reproducibly with the seeded PRNG to prevent monotonous repeats.
-        const bestW = table.entries[syns[0]]?.adaptiveness ?? 1;
-        const nearTop = syns.filter(
-          (c) => (table.entries[c]?.adaptiveness ?? 0) >= bestW - 0.03,
-        );
-        const pickIdx =
-          nearTop.length > 1 ? Math.floor(rng() * nearTop.length) : 0;
-        codons.push(nearTop[pickIdx]);
+        codons.push(pickPass1Codon(aa, orig));
       }
     }
   }
@@ -1553,8 +1661,16 @@ export function optimizeCodons(
   }
 
   const optimizedCai = calculateCai(optimizedSequence, organism, table, translationTable);
+  const optimizedEnc = calculateEnc(optimizedSequence, translationTable);
+  const optimizedGcPositions = calculateGcPositions(optimizedSequence);
   const optimizedGcPercent =
     Math.round(computeGcPercent(optimizedSequence) * 100) / 100;
+  const optimizedRareCodons = countRareCodons(
+    optimizedSequence,
+    table,
+    translationTable,
+    0.1,
+  );
 
   let codonsChanged = 0;
   if (isProteinInput) {
@@ -1618,14 +1734,21 @@ export function optimizeCodons(
 
   return {
     organism,
+    method,
     originalSequence,
     optimizedSequence,
     proteinSequence: expectedProtein,
     proteinIdentityVerified: true,
     originalCai,
     optimizedCai,
+    originalEnc,
+    optimizedEnc,
     originalGcPercent,
     optimizedGcPercent,
+    originalGcPositions,
+    optimizedGcPositions,
+    originalRareCodons,
+    optimizedRareCodons,
     codonsChanged,
     remainingForbiddenSites,
     updatedConstruct,

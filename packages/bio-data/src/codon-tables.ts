@@ -1,6 +1,10 @@
 /**
- * Authentic Kazusa / CoCoPUTs codon usage tables for 6 expression hosts:
+ * Authentic Kazusa / CoCoPUTs codon usage tables for 10 expression hosts:
  * - ecoli (Escherichia coli K-12)
+ * - bsubtilis (Bacillus subtilis 168)
+ * - llactis (Lactococcus lactis subsp. lactis IL1403)
+ * - lplantarum (Lactiplantibacillus plantarum WCFS1)
+ * - lacidophilus (Lactobacillus acidophilus NCFM)
  * - human (Homo sapiens)
  * - mouse (Mus musculus)
  * - yeast (Saccharomyces cerevisiae)
@@ -14,6 +18,10 @@
 
 export type TargetOrganism =
   | "ecoli"
+  | "bsubtilis"
+  | "llactis"
+  | "lplantarum"
+  | "lacidophilus"
   | "human"
   | "mouse"
   | "yeast"
@@ -29,7 +37,7 @@ export interface CodonUsageEntry {
 }
 
 export interface CodonTable {
-  organism: TargetOrganism;
+  organism: TargetOrganism | (string & {});
   displayName: string;
   taxonomyId: number;
   geneticCode: number;
@@ -229,6 +237,86 @@ const INSECT_PER_THOUSAND: Record<string, number> = {
   GGT: 18.8, GGC: 21.3, GGA: 17.7, GGG: 7.3,
 };
 
+/** Bacillus subtilis (Kazusa taxid 1423, 2,529 CDSs / 815,445 codons, per 1000). */
+const BSUBTILIS_PER_THOUSAND: Record<string, number> = {
+  TTT: 30.0, TTC: 14.3, TTA: 19.8, TTG: 15.8,
+  CTT: 21.8, CTC: 10.7, CTA: 4.9,  CTG: 23.0,
+  ATT: 36.2, ATC: 27.2, ATA: 9.8,  ATG: 26.3,
+  GTT: 18.6, GTC: 17.3, GTA: 13.0, GTG: 17.3,
+  TCT: 12.7, TCC: 8.3,  TCA: 14.6, TCG: 6.5,
+  CCT: 10.6, CCC: 3.5,  CCA: 7.1,  CCG: 16.3,
+  ACT: 8.7,  ACC: 9.0,  ACA: 21.6, ACG: 14.9,
+  GCT: 18.6, GCC: 16.5, GCA: 21.1, GCG: 19.8,
+  TAT: 23.3, TAC: 12.6, TAA: 1.9,  TAG: 0.5,
+  CAT: 15.7, CAC: 7.5,  CAA: 20.4, CAG: 18.5,
+  AAT: 22.9, AAC: 17.8, AAA: 48.4, AAG: 20.8,
+  GAT: 33.2, GAC: 19.0, GAA: 48.1, GAG: 22.6,
+  TGT: 3.6,  TGC: 4.3,  TGA: 0.8,  TGG: 10.7,
+  CGT: 7.2,  CGC: 8.2,  CGA: 4.3,  CGG: 6.9,
+  AGT: 6.8,  AGC: 14.4, AGA: 10.5, AGG: 4.1,
+  GGT: 13.0, GGC: 23.3, GGA: 21.8, GGG: 11.2,
+};
+
+/** Lactococcus lactis subsp. lactis IL1403 (Kazusa taxid 272623, complete genome, per 1000). */
+const LLACTIS_PER_THOUSAND: Record<string, number> = {
+  TTT: 36.0, TTC: 11.5, TTA: 32.4, TTG: 20.7,
+  CTT: 25.5, CTC: 7.4,  CTA: 7.4,  CTG: 5.2,
+  ATT: 53.4, ATC: 14.8, ATA: 8.5,  ATG: 24.8,
+  GTT: 33.2, GTC: 11.1, GTA: 13.1, GTG: 8.5,
+  TCT: 17.0, TCC: 2.9,  TCA: 22.3, TCG: 3.4,
+  CCT: 11.7, CCC: 2.4,  CCA: 15.5, CCG: 2.6,
+  ACT: 21.3, ACC: 6.6,  ACA: 22.9, ACG: 6.3,
+  GCT: 31.1, GCC: 10.7, GCA: 23.9, GCG: 7.7,
+  TAT: 27.7, TAC: 7.6,  TAA: 2.4,  TAG: 0.4,
+  CAT: 13.4, CAC: 4.5,  CAA: 31.1, CAG: 5.7,
+  AAT: 41.3, AAC: 10.6, AAA: 61.7, AAG: 12.1,
+  GAT: 38.8, GAC: 13.9, GAA: 57.9, GAG: 11.8,
+  TGT: 3.5,  TGC: 1.0,  TGA: 0.6,  TGG: 10.0,
+  CGT: 15.1, CGC: 4.0,  CGA: 5.4,  CGG: 2.1,
+  AGT: 14.7, AGC: 5.8,  AGA: 8.2,  AGG: 1.4,
+  GGT: 24.9, GGC: 8.1,  GGA: 24.9, GGG: 7.8,
+};
+
+/** Lactiplantibacillus plantarum WCFS1 (Kazusa taxid 220668, complete genome, per 1000). */
+const LPLANTARUM_PER_THOUSAND: Record<string, number> = {
+  TTT: 25.8, TTC: 13.7, TTA: 33.4, TTG: 25.3,
+  CTT: 8.9,  CTC: 8.7,  CTA: 11.5, CTG: 12.3,
+  ATT: 41.1, ATC: 21.4, ATA: 2.9,  ATG: 26.1,
+  GTT: 26.9, GTC: 20.8, GTA: 8.8,  GTG: 17.3,
+  TCT: 6.4,  TCC: 5.1,  TCA: 12.9, TCG: 7.5,
+  CCT: 6.4,  CCC: 5.6,  CCA: 15.6, CCG: 10.2,
+  ACT: 17.4, ACC: 15.9, ACA: 12.5, ACG: 24.9,
+  GCT: 24.6, GCC: 23.7, GCA: 21.2, GCG: 22.2,
+  TAT: 21.5, TAC: 13.6, TAA: 1.9,  TAG: 0.8,
+  CAT: 13.7, CAC: 10.0, CAA: 33.5, CAG: 18.8,
+  AAT: 26.6, AAC: 17.5, AAA: 25.9, AAG: 25.6,
+  GAT: 37.2, GAC: 19.2, GAA: 33.9, GAG: 11.0,
+  TGT: 3.4,  TGC: 1.7,  TGA: 0.6,  TGG: 11.8,
+  CGT: 11.7, CGC: 8.8,  CGA: 7.1,  CGG: 12.9,
+  AGT: 17.4, AGC: 8.5,  AGA: 1.7,  AGG: 0.8,
+  GGT: 26.4, GGC: 17.3, GGA: 10.0, GGG: 12.3,
+};
+
+/** Lactobacillus acidophilus NCFM (Kazusa taxid 272621, complete genome, per 1000). */
+const LACIDOPHILUS_PER_THOUSAND: Record<string, number> = {
+  TTT: 32.0, TTC: 11.0, TTA: 41.5, TTG: 19.1,
+  CTT: 17.6, CTC: 2.2,  CTA: 7.0,  CTG: 3.2,
+  ATT: 54.5, ATC: 14.6, ATA: 8.7,  ATG: 26.1,
+  GTT: 33.6, GTC: 5.5,  GTA: 22.0, GTG: 6.5,
+  TCT: 12.7, TCC: 2.5,  TCA: 18.9, TCG: 2.4,
+  CCT: 11.9, CCC: 1.7,  CCA: 18.8, CCG: 3.1,
+  ACT: 31.8, ACC: 6.6,  ACA: 14.7, ACG: 4.6,
+  GCT: 32.3, GCC: 7.8,  GCA: 25.7, GCG: 4.5,
+  TAT: 28.1, TAC: 10.7, TAA: 2.3,  TAG: 0.7,
+  CAT: 14.2, CAC: 6.0,  CAA: 31.9, CAG: 6.0,
+  AAT: 43.6, AAC: 14.6, AAA: 47.9, AAG: 31.9,
+  GAT: 49.4, GAC: 11.7, GAA: 49.3, GAG: 7.7,
+  TGT: 4.0,  TGC: 1.4,  TGA: 0.3,  TGG: 10.3,
+  CGT: 14.9, CGC: 3.8,  CGA: 3.9,  CGG: 1.2,
+  AGT: 16.5, AGC: 5.7,  AGA: 11.7, AGG: 1.4,
+  GGT: 34.3, GGC: 11.0, GGA: 14.1, GGG: 4.6,
+};
+
 export const CODON_TABLES: Record<TargetOrganism, CodonTable> = {
   ecoli: buildCodonTable(
     "ecoli",
@@ -236,6 +324,34 @@ export const CODON_TABLES: Record<TargetOrganism, CodonTable> = {
     83333,
     11,
     ECOLI_PER_THOUSAND,
+  ),
+  bsubtilis: buildCodonTable(
+    "bsubtilis",
+    "Bacillus subtilis (168)",
+    1423,
+    11,
+    BSUBTILIS_PER_THOUSAND,
+  ),
+  llactis: buildCodonTable(
+    "llactis",
+    "Lactococcus lactis (IL1403)",
+    272623,
+    11,
+    LLACTIS_PER_THOUSAND,
+  ),
+  lplantarum: buildCodonTable(
+    "lplantarum",
+    "Lactiplantibacillus plantarum (WCFS1)",
+    220668,
+    11,
+    LPLANTARUM_PER_THOUSAND,
+  ),
+  lacidophilus: buildCodonTable(
+    "lacidophilus",
+    "Lactobacillus acidophilus (NCFM)",
+    272621,
+    11,
+    LACIDOPHILUS_PER_THOUSAND,
   ),
   human: buildCodonTable(
     "human",

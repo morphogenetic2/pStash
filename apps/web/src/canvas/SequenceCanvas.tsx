@@ -4617,6 +4617,38 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       }
     }, []);
 
+    const handleClick = useCallback(
+      (e: React.MouseEvent<HTMLCanvasElement>) => {
+        if (e.button !== 0 || e.detail < 3) return;
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const len = propsRef.current.seqLength;
+        if (len <= 0) return;
+
+        const rect = canvas.getBoundingClientRect();
+        const zoom = zoomScaleRef.current;
+        const x = (e.clientX - rect.left) / zoom;
+        const thumb = scrollbarThumbRef.current;
+        if (thumb && x >= thumb.x && x <= thumb.x + thumb.w) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+        lastClickTargetRef.current = null;
+        const sel: SequenceSelection = {
+          start: 0,
+          end: len,
+          wrapsOrigin: false,
+        };
+        selectionAnchorRef.current = 0;
+        selectionFocusRef.current = len;
+        activeSelectionRef.current = sel;
+        emitThrottledSelection(sel, true);
+        canvas.focus({ preventScroll: true });
+        scheduleRender();
+      },
+      [emitThrottledSelection, scheduleRender]
+    );
+
     const handleKeyDown = useCallback(
       (e: React.KeyboardEvent<HTMLCanvasElement>) => {
         const { width, height } = getLogicalSize();
@@ -4842,6 +4874,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
           onPointerCancel={handlePointerCancel}
           onLostPointerCapture={cancelActiveDrag}
           onPointerLeave={handlePointerLeave}
+          onClick={handleClick}
           onDoubleClick={handleDoubleClick}
           onContextMenu={handleContextMenu}
           onKeyDown={handleKeyDown}

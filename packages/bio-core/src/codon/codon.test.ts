@@ -6,10 +6,15 @@ import { translateDna, translateFeature } from "../sequence/translation";
 import type { Construct } from "../types/construct";
 import type { TargetOrganism } from "../types/crispr";
 import {
+  buildCodonTableFromGenBankOrFasta,
   calculateCai,
+  calculateEnc,
+  calculateGcPositions,
   findSilentDomesticationCandidates,
+  formatCodonTableAsKazusa,
   makeSynthesizable,
   optimizeCodons,
+  parseCodonUsageTableText,
 } from "./index";
 
 const EGFP_FEATURE = PET28A_EGFP_CONSTRUCT.features.find(
@@ -415,5 +420,200 @@ describe("Phase A Fixes H3.2, H3.6, H3.7 — Multi-exon makeSynthesizable, RNA U
     expect(opt29.originalSequence).toBe(revCds);
     expect(opt29.optimizedSequence.slice(0, 3)).toBe("ATG");
     expect(opt29.updatedConstruct!.sequence.slice(0, 2)).toBe("GC");
+  });
+});
+
+describe("URV OPTIMIZER methods, Gram-positive hosts, ENc/GC123 & HEG-DB builders", () => {
+  it("supports Bacillus subtilis and lactic acid bacteria with natural low-GC wobble profiles", () => {
+    const hosts: TargetOrganism[] = [
+      "bsubtilis",
+      "llactis",
+      "lplantarum",
+      "lacidophilus",
+    ];
+    for (const host of hosts) {
+      const res = optimizeCodons(EGFP_CDS, {
+        organism: host,
+        method: "guided_random",
+        minGcPercent: 20,
+        maxGcPercent: 60,
+        translationTable: 11,
+        avoidShineDalgarno: true,
+        seed: 42,
+      });
+      expect(res.proteinIdentityVerified).toBe(true);
+      expect(res.method).toBe("guided_random");
+      expect(res.optimizedCai).toBeGreaterThan(res.originalCai);
+      expect(res.optimizedSequence.includes("AGGAGG")).toBe(false);
+      // Guided Random keeps ENc cleanly above extreme 1-AA-1-codon homogenization (~20)
+      expect(res.optimizedEnc).toBeGreaterThan(24);
+      expect(res.optimizedEnc).toBeLessThanOrEqual(61);
+      // Low-GC lactic bacteria dramatically drop GC3 compared to humanized eGFP (~85% GC3)
+      if (host === "llactis" || host === "lacidophilus") {
+        expect(res.optimizedGcPositions.gc3).toBeLessThan(40);
+      }
+    }
+  });
+
+  it("differentiates URV One-AA-One-Codon, Guided Random (Monte Carlo), and Intermediate modes", () => {
+    const oneToOne = optimizeCodons(EGFP_CDS, {
+      organism: "bsubtilis",
+      method: "one_aa_one_codon",
+      minGcPercent: 25,
+      maxGcPercent: 65,
+      seed: 101,
+    });
+    const guided = optimizeCodons(EGFP_CDS, {
+      organism: "bsubtilis",
+      method: "guided_random",
+      minGcPercent: 25,
+      maxGcPercent: 65,
+      seed: 101,
+    });
+    const intermediate = optimizeCodons(EGFP_CDS, {
+      organism: "bsubtilis",
+      method: "intermediate",
+      minGcPercent: 25,
+      maxGcPercent: 65,
+      seed: 101,
+    });
+
+    expect(oneToOne.proteinIdentityVerified).toBe(true);
+    expect(guided.proteinIdentityVerified).toBe(true);
+    expect(intermediate.proteinIdentityVerified).toBe(true);
+
+    // One-AA-One-Codon achieves highest CAI and lowest ENc
+    expect(oneToOne.optimizedCai).toBeGreaterThan(guided.optimizedCai);
+    expect(oneToOne.optimizedEnc).toBeLessThan(guided.optimizedEnc);
+    // Guided Random keeps higher codon diversity (ENc) than 1-AA-1-codon
+    expect(guided.optimizedEnc).toBeGreaterThan(28);
+    // Intermediate changes fewer codons than full One-AA-One-Codon while still raising CAI
+    expect(intermediate.codonsChanged).toBeLessThan(oneToOne.codonsChanged);
+    expect(intermediate.optimizedCai).toBeGreaterThan(intermediate.originalCai);
+
+    // Different Monte Carlo seeds produce distinct valid synonymous sequences
+    const guidedAlt = optimizeCodons(EGFP_CDS, {
+      organism: "bsubtilis",
+      method: "guided_random",
+      minGcPercent: 25,
+      maxGcPercent: 65,
+      seed: 999,
+    });
+    expect(guidedAlt.optimizedSequence).not.toBe(guided.optimizedSequence);
+    expect(guidedAlt.proteinSequence).toBe(guided.proteinSequence);
+  });
+
+  it("computes Wright's ENc (~20 for 1-codon-per-AA) and positional GC1/GC2/GC3 accurately", () => {
+    // 1 codon per AA repeated across multiple amino acids -> ENc near 20
+    const homogeneous =
+      "ATG" +
+      "TTT".repeat(8) +
+      "CTG".repeat(8) +
+      "ATC".repeat(8) +
+      "GTG".repeat(8) +
+      "CCG".repeat(8) +
+      "ACC".repeat(8) +
+      "GCG".repeat(8) +
+      "AAA".repeat(8) +
+      "GAA".repeat(8) +
+      "GGC".repeat(8) +
+      "TAA";
+    expect(calculateEnc(homogeneous, 11)).toBeCloseTo(20, 0);
+
+    // ATG (GC3=G), CCC (3/3), GCC (3/3), GGC (3/3), TAA (0/3)
+    // GC1: C,G,G = 3/5 (60%), GC2: C,C,G = 3/5 (60%), GC3: G,C,C,C = 4/5 (80%), overall: 10/15 (66.67%)
+    const gcPosHigh = calculateGcPositions("ATGCCCGCCGGCTAA");
+    expect(gcPosHigh.gc1).toBeCloseTo(60, 1);
+    expect(gcPosHigh.gc2).toBeCloseTo(60, 1);
+    expect(gcPosHigh.gc3).toBeCloseTo(80, 1);
+    expect(gcPosHigh.overall).toBeCloseTo(66.67, 1);
+  });
+
+  it("parses Kazusa codon usage text and round-trips through formatCodonTableAsKazusa + optimizeCodons", () => {
+    const kazusaText = `
+UUU F 0.76 36.0 ( 24012)  UCU S 0.26 17.0 ( 11332)  UAU Y 0.79 27.7 ( 18514)  UGU C 0.78  3.5 (  2366)
+UUC F 0.24 11.5 (  7647)  UCC S 0.04  2.9 (  1948)  UAC Y 0.21  7.6 (  5067)  UGC C 0.22  1.0 (   653)
+UUA L 0.33 32.4 ( 21625)  UCA S 0.34 22.3 ( 14870)  UAA * 0.70  2.4 (  1588)  UGA * 0.18  0.6 (   406)
+UUG L 0.21 20.7 ( 13851)  UCG S 0.05  3.4 (  2284)  UAG * 0.12  0.4 (   272)  UGG W 1.00 10.0 (  6694)
+
+CUU L 0.26 25.5 ( 17052)  CCU P 0.36 11.7 (  7813)  CAU H 0.75 13.4 (  8941)  CGU R 0.42 15.1 ( 10051)
+CUC L 0.08  7.4 (  4952)  CCC P 0.07  2.4 (  1588)  CAC H 0.25  4.5 (  3022)  CGC R 0.11  4.0 (  2676)
+CUA L 0.08  7.4 (  4945)  CCA P 0.48 15.5 ( 10331)  CAA Q 0.84 31.1 ( 20750)  CGA R 0.15  5.4 (  3581)
+CUG L 0.05  5.2 (  3471)  CCG P 0.08  2.6 (  1755)  CAG Q 0.16  5.7 (  3818)  CGG R 0.06  2.1 (  1418)
+
+AUU I 0.70 53.4 ( 35639)  ACU T 0.37 21.3 ( 14190)  AAU N 0.80 41.3 ( 27558)  AGU S 0.22 14.7 (  9785)
+AUC I 0.19 14.8 (  9903)  ACC T 0.12  6.6 (  4411)  AAC N 0.20 10.6 (  7049)  AGC S 0.09  5.8 (  3839)
+AUA I 0.11  8.5 (  5669)  ACA T 0.40 22.9 ( 15273)  AAA K 0.84 61.7 ( 41210)  AGA R 0.23  8.2 (  5474)
+AUG M 1.00 24.8 ( 16551)  ACG T 0.11  6.3 (  4230)  AAG K 0.16 12.1 (  8075)  AGG R 0.04  1.4 (   935)
+
+GUU V 0.50 33.2 ( 22198)  GCU A 0.42 31.1 ( 20785)  GAU D 0.74 38.8 ( 25906)  GGU G 0.38 24.9 ( 16649)
+GUC V 0.17 11.1 (  7402)  GCC A 0.15 10.7 (  7152)  GAC D 0.26 13.9 (  9266)  GGC G 0.12  8.1 (  5434)
+GUA V 0.20 13.1 (  8715)  GCA A 0.33 23.9 ( 15982)  GAA E 0.83 57.9 ( 38663)  GGA G 0.38 24.9 ( 16591)
+GUG V 0.13  8.5 (  5642)  GCG A 0.10  7.7 (  5109)  GAG E 0.17 11.8 (  7846)  GGG G 0.12  7.8 (  5187)
+`;
+    const parsed = parseCodonUsageTableText(kazusaText, {
+      displayName: "L. lactis custom",
+      geneticCode: 11,
+    });
+    expect(parsed.formatDetected).toBe("kazusa");
+    expect(parsed.codonsParsed).toBe(64);
+    expect(parsed.stats.gcPercent).toBeGreaterThan(33);
+    expect(parsed.stats.gcPercent).toBeLessThan(39);
+    expect(parsed.stats.gc3).toBeLessThan(28);
+    expect(parsed.table.entries["AAA"].adaptiveness).toBeCloseTo(1, 3);
+
+    const opt = optimizeCodons(
+      EGFP_CDS,
+      {
+        organism: parsed.table.organism,
+        method: "guided_random",
+        minGcPercent: parsed.stats.suggestedMinGc,
+        maxGcPercent: parsed.stats.suggestedMaxGc,
+        translationTable: 11,
+      },
+      { codonTable: parsed.table },
+    );
+    expect(opt.proteinIdentityVerified).toBe(true);
+    expect(opt.optimizedCai).toBeGreaterThan(opt.originalCai);
+
+    // Kazusa export contains all RNA codons
+    const exported = formatCodonTableAsKazusa(parsed.table);
+    expect(exported).toContain("UUU F");
+    expect(exported).toContain("GGG G");
+  });
+
+  it("builds a ribosomal HEG-DB codon table from multi-FASTA CDSs and separates ribosomal bias from background", () => {
+    // Construct 6 AT-biased ribosomal proteins + 20 GC-biased background genes
+    const riboSeq = "ATG" + "TTAGCTGAAATTAAAGATGGTCCAACA".repeat(12) + "TAA";
+    const bgSeq = "ATG" + "CTGGCGGAGATCAAAGACGGTCCGACG".repeat(12) + "TAA";
+    const fastaLines: string[] = [];
+    for (let i = 1; i <= 6; i++) {
+      fastaLines.push(`>ribo_${i} [gene=rpl${i}] [protein=50S ribosomal protein L${i}]`);
+      fastaLines.push(riboSeq);
+    }
+    for (let i = 1; i <= 20; i++) {
+      fastaLines.push(`>hyp_${i} [gene=yxx${i}] [protein=hypothetical protein]`);
+      fastaLines.push(bgSeq);
+    }
+    const fasta = fastaLines.join("\n");
+
+    const hegRes = buildCodonTableFromGenBankOrFasta(fasta, {
+      displayName: "Custom LAB",
+      geneticCode: 11,
+      mode: "heg",
+    });
+    const wholeRes = buildCodonTableFromGenBankOrFasta(fasta, {
+      displayName: "Custom LAB",
+      geneticCode: 11,
+      mode: "whole",
+    });
+
+    expect(hegRes.modeUsed).toBe("heg");
+    expect(hegRes.ribosomalSeedCount).toBe(6);
+    expect(hegRes.usedCdsCount).toBe(6);
+    expect(wholeRes.usedCdsCount).toBe(26);
+    // HEG table reflects ribosomal TTA/GCT/GAA bias, whereas whole table reflects background CTG/GCG/GAG
+    expect(hegRes.table.entries["TTA"].adaptiveness).toBe(1);
+    expect(wholeRes.table.entries["CTG"].adaptiveness).toBe(1);
   });
 });

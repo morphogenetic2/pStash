@@ -73,11 +73,27 @@ export interface CrisprResult {
 
 export type TargetOrganism =
   | "ecoli"
+  | "bsubtilis"
+  | "llactis"
+  | "lplantarum"
+  | "lacidophilus"
   | "human"
   | "mouse"
   | "yeast"
   | "cho"
   | "insect";
+
+export type CodonOptimizationMethod =
+  | "one_aa_one_codon"
+  | "guided_random"
+  | "intermediate";
+
+export interface GcPositionBreakdown {
+  gc1: number;
+  gc2: number;
+  gc3: number;
+  overall: number;
+}
 
 export interface CodonUsageEntry {
   codon: string;
@@ -91,7 +107,7 @@ export interface CodonUsageEntry {
 }
 
 export interface CodonTable {
-  organism: TargetOrganism;
+  organism: TargetOrganism | (string & {});
   displayName: string;
   taxonomyId: number;
   geneticCode: number;
@@ -99,7 +115,18 @@ export interface CodonTable {
 }
 
 export interface CodonOptimizeOptions {
-  organism: TargetOrganism;
+  organism: TargetOrganism | (string & {});
+  /**
+   * URV OPTIMIZER codon selection strategy:
+   * - `"one_aa_one_codon"` (default for backward compatibility): deterministic max-CAI single best codon per AA
+   * - `"guided_random"`: Monte Carlo sampling proportional to host codon frequencies (keeps ENc natural)
+   * - `"intermediate"`: hybrid / minimal-change strategy balancing CAI gain against fewer nucleotide edits
+   */
+  method?: CodonOptimizationMethod;
+  /** Minimum synonymous fraction (0.0 - 0.5) below which rare codons are excluded during Guided Random / Intermediate sampling (default: 0.10 for guided_random, 0 otherwise). */
+  rareCodonThreshold?: number;
+  /** Avoid internal prokaryotic Shine-Dalgarno ribosome binding motifs (AGGAGG / GGAGG) inside the CDS. */
+  avoidShineDalgarno?: boolean;
   /** Restriction enzyme names whose recognition sites must be eliminated (e.g. ["BsaI", "BsmBI", "EcoRI"]). */
   avoidEnzymes?: string[];
   /** Custom forbidden DNA motifs to eliminate (e.g. ["TTTTTT", "AAAAAA"]). */
@@ -119,7 +146,8 @@ export interface CodonOptimizeOptions {
 }
 
 export interface CodonOptimizeResult {
-  organism: TargetOrganism;
+  organism: TargetOrganism | (string & {});
+  method: CodonOptimizationMethod;
   originalSequence: string;
   optimizedSequence: string;
   proteinSequence: string;
@@ -128,8 +156,17 @@ export interface CodonOptimizeResult {
   /** Codon Adaptation Index (0.0 - 1.0) before and after optimization. */
   originalCai: number;
   optimizedCai: number;
+  /** Wright's Effective Number of Codons (ENc / N_c, range 20..61) before and after optimization. */
+  originalEnc: number;
+  optimizedEnc: number;
   originalGcPercent: number;
   optimizedGcPercent: number;
+  /** Positional GC% (1st, 2nd, 3rd wobble position) before and after optimization. */
+  originalGcPositions: GcPositionBreakdown;
+  optimizedGcPositions: GcPositionBreakdown;
+  /** Count of rare codons (host fraction < 0.10) before and after optimization. */
+  originalRareCodons: number;
+  optimizedRareCodons: number;
   /** Number of synonymous codons changed. */
   codonsChanged: number;
   /** Number of forbidden restriction sites remaining (target: 0). */

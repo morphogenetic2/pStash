@@ -365,6 +365,34 @@ export const SCIENTIFIC_HELP = {
       </p>
     </div>
   ),
+  enc: (
+    <div className="space-y-1.5">
+      <p>
+        <strong>Wright&apos;s Effective Number of Codons (N<sub>c</sub> / ENc)</strong>{" "}
+        measures synonymous codon diversity from <strong>20</strong> (extreme
+        bias, 1 codon/AA) to <strong>61</strong> (completely flat/uniform).
+      </p>
+      <p>
+        <strong>One AA &ndash; One Codon</strong> maximizes CAI but drops N<sub>c</sub>{" "}
+        toward 20, which can deplete single tRNAs or create synthesis repeats.{" "}
+        <strong>Guided Random (Monte Carlo)</strong> keeps N<sub>c</sub> in a
+        natural <strong>~30&ndash;48</strong> range while maintaining high CAI.
+      </p>
+    </div>
+  ),
+  gc123: (
+    <div className="space-y-1.5">
+      <p>
+        <strong>GC1 / GC2</strong> are largely constrained by the amino acid
+        sequence. <strong>GC3</strong> (the 3rd wobble base) is where synonymous
+        codon optimization acts and where bacterial species diverge most sharply.
+      </p>
+      <p>
+        Low-GC Gram-positives like <em>L. lactis</em> (~35% GC) naturally have
+        low GC3 (~22%), whereas <em>E. coli</em> (~51% GC) has GC3 ~55%.
+      </p>
+    </div>
+  ),
 };
 
 export interface NonDnaGuardProps {

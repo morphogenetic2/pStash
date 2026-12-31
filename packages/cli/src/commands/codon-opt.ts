@@ -19,7 +19,10 @@ export function registerCodonOptCommand(program: Command): void {
   program
     .command("codon-opt <file>")
     .description("Optimize a CDS for a target host organism while avoiding forbidden restriction sites")
-    .requiredOption("--organism <host>", "Host organism: ecoli|human|mouse|yeast|cho|insect")
+    .requiredOption(
+      "--organism <host>",
+      "Host organism: ecoli|bsubtilis|llactis|lplantarum|lacidophilus|human|mouse|yeast|cho|insect",
+    )
     .option("--avoid <enzymes>", "Comma-separated restriction enzymes to eliminate (e.g. BsaI,BsmBI)")
     .option("--avoid-motifs <motifs>", "Comma-separated custom DNA motifs to avoid")
     .option("--feature <name>", "CDS feature name inside the construct to optimize")
