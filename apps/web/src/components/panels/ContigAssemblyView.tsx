@@ -39,6 +39,11 @@ import {
   type ChromatogramCanvasHandle,
   type ChromatogramMixedPeak,
 } from "../../canvas";
+import { useWorkbenchStore } from "../../store/workbench-store";
+import {
+  extractDroppedSequenceFiles,
+  hasInternalSequenceDrag,
+} from "../../lib/internal-dnd";
 import { copyToClipboard, downloadTextFile, getPanelPalette, isDnaConstruct } from "./panelTheme";
 
 const CHANNELS: BaseChannel[] = ["A", "C", "G", "T"];
@@ -803,16 +808,29 @@ export const ContigAssemblyView: React.FC<ContigAssemblyViewProps> = ({
             }
           }}
           onDragOver={(e) => {
+            if (!hasInternalSequenceDrag(e.dataTransfer)) return;
             e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
             setIsDragging(true);
           }}
           onDragLeave={() => setIsDragging(false)}
           onDrop={(e) => {
+            if (!hasInternalSequenceDrag(e.dataTransfer)) return;
             e.preventDefault();
+            e.stopPropagation();
             setIsDragging(false);
-            if (e.dataTransfer.files?.length) {
-              void handleLoadFiles(e.dataTransfer.files);
-            }
+            void extractDroppedSequenceFiles(
+              e.dataTransfer,
+              useWorkbenchStore.getState().constructs,
+            )
+              .then((files) => {
+                if (files.length > 0) void handleLoadFiles(files);
+              })
+              .catch((err) => {
+                setErrorMsg(
+                  err instanceof Error ? err.message : "Could not read dropped trace file.",
+                );
+              });
           }}
           className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed px-3 py-2 transition-colors ${
             isDragging

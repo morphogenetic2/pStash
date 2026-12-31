@@ -19,11 +19,16 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
+  extractDroppedSequenceFiles,
+  hasInternalSequenceDrag,
+} from "../../lib/internal-dnd";
+import {
   alignPairwise,
   classifyVariants,
   detectMixedPeaks,
   parseFasta,
   parseFastq,
+  parseMultipleConstructs,
   parseTrace,
   reverseComplement,
   trimByMottQuality,
@@ -424,6 +429,7 @@ export const VerificationPanel: React.FC<
   const prevStoredTracesRef = useRef<Ab1TraceData[] | undefined>(storedTraces);
 
   const [isDragging, setIsDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const [traces, setTraces] = useState<Ab1TraceData[]>(() => {
     const matches =
       Boolean(construct) &&
@@ -828,13 +834,39 @@ export const VerificationPanel: React.FC<
           for (const c of fastaConstructs) {
             loadedReads.push({ id: c.name, sequence: c.sequence });
           }
+        } else if (
+          lower.endsWith(".gbk") ||
+          lower.endsWith(".gb") ||
+          lower.endsWith(".gbff") ||
+          lower.endsWith(".dna") ||
+          lower.endsWith(".ape") ||
+          lower.endsWith(".embl") ||
+          lower.endsWith(".emb") ||
+          lower.endsWith(".pstash.json") ||
+          lower.endsWith(".json")
+        ) {
+          const parsedConstructs = parseMultipleConstructs(bytes, file.name);
+          for (const c of parsedConstructs) {
+            if (c.sequence.length > 0) {
+              loadedReads.push({ id: c.name || file.name, sequence: c.sequence });
+            }
+          }
         } else {
           try {
             loadedTraces.push(parseTrace(bytes, file.name));
           } catch {
-            const fastaConstructs = parseFasta(bytes, file.name);
-            for (const c of fastaConstructs) {
-              loadedReads.push({ id: c.name, sequence: c.sequence });
+            const parsedConstructs = parseMultipleConstructs(bytes, file.name);
+            if (parsedConstructs.length > 0) {
+              for (const c of parsedConstructs) {
+                if (c.sequence.length > 0) {
+                  loadedReads.push({ id: c.name || file.name, sequence: c.sequence });
+                }
+              }
+            } else {
+              const fastaConstructs = parseFasta(bytes, file.name);
+              for (const c of fastaConstructs) {
+                loadedReads.push({ id: c.name, sequence: c.sequence });
+              }
             }
           }
         }
@@ -852,11 +884,56 @@ export const VerificationPanel: React.FC<
         const report = verifyWholePlasmid(targetConstruct, loadedReads);
         setActiveReport({ kind: "whole_plasmid", report });
       } else {
-        setErrorMsg("No readable Sanger traces or FASTQ/FASTA reads found.");
+        setErrorMsg("No readable Sanger traces, FASTQ/FASTA reads, or plasmid sequences (.gbk/.dna) found.");
       }
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to parse sequencing file."
+      );
+    }
+  };
+
+  const handlePanelDragEnter = (e: React.DragEvent) => {
+    if (!hasInternalSequenceDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragging(true);
+  };
+
+  const handlePanelDragOver = (e: React.DragEvent) => {
+    if (!hasInternalSequenceDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!isDragging) setIsDragging(true);
+  };
+
+  const handlePanelDragLeave = (e: React.DragEvent) => {
+    if (!hasInternalSequenceDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragging(false);
+    }
+  };
+
+  const handlePanelDrop = async (e: React.DragEvent) => {
+    if (!hasInternalSequenceDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    setErrorMsg(null);
+    try {
+      const dropped = await extractDroppedSequenceFiles(
+        e.dataTransfer,
+        useWorkbenchStore.getState().constructs,
+      );
+      if (dropped.length > 0) {
+        await handleFiles(dropped);
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : "Could not read dropped file.",
       );
     }
   };
@@ -1051,7 +1128,13 @@ export const VerificationPanel: React.FC<
   };
 
   return (
-    <div className={`flex h-full flex-col ${p.root}`}>
+    <div
+      className={`flex h-full flex-col ${p.root}`}
+      onDragEnter={handlePanelDragEnter}
+      onDragOver={handlePanelDragOver}
+      onDragLeave={handlePanelDragLeave}
+      onDrop={(e) => void handlePanelDrop(e)}
+    >
       {renderModeSwitcher()}
       {/* Header */}
       <div className={`border-b ${p.border} px-3 py-2.5 space-y-2`}>
@@ -1096,7 +1179,7 @@ export const VerificationPanel: React.FC<
           ref={fileInputRef}
           type="file"
           multiple
-          accept=".ab1,.abi,.fsa,.scf,.ztr,.fastq,.fq,.fastq.gz,.fq.gz,.fasta,.fa,.fna"
+          accept=".ab1,.abi,.fsa,.scf,.ztr,.fastq,.fq,.fastq.gz,.fq.gz,.fasta,.fa,.fna,.fas,.gbk,.gb,.gbff,.dna,.ape,.pstash.json"
           className="hidden"
           onChange={(e) => {
             if (e.target.files?.length) {
@@ -1107,31 +1190,21 @@ export const VerificationPanel: React.FC<
         />
         <button
           type="button"
-          aria-label="Upload Sanger (.ab1, .scf, .ztr) or Nanopore (.fastq, .fasta) sequencing files"
-          onDragOver={(e) => {
-            e.preventDefault();
-            setIsDragging(true);
-          }}
-          onDragLeave={() => setIsDragging(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setIsDragging(false);
-            if (e.dataTransfer.files?.length) {
-              void handleFiles(e.dataTransfer.files);
-            }
-          }}
+          aria-label="Upload or drop Sanger (.ab1), Nanopore (.fastq, .fasta), or Plasmidsaurus (.gbk) files from disk, Folder Tree, or Scratchpad"
           onClick={() => fileInputRef.current?.click()}
           className={`w-full cursor-pointer rounded-lg border border-dashed px-3 py-3 text-center transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500/50 ${
             isDragging
-              ? "border-indigo-400 bg-indigo-500/10"
+              ? "border-indigo-400 bg-indigo-500/15 ring-2 ring-indigo-500/35"
               : p.isDark
                 ? "border-white/15 bg-[#12151E] hover:border-indigo-400/50 hover:bg-white/[0.03]"
                 : "border-slate-300 bg-slate-50 hover:border-indigo-400 hover:bg-indigo-50/40"
           }`}
         >
-          <FileUp className={`mx-auto h-4 w-4 ${p.textMuted}`} />
+          <FileUp className={`mx-auto h-4 w-4 ${isDragging ? "text-indigo-400" : p.textMuted}`} />
           <p className="mt-1 text-[11px] font-medium">
-            Drop Sanger (.ab1, .scf, .ztr) or Nanopore (.fastq, .fasta)
+            {isDragging
+              ? "Release to verify against active construct"
+              : "Drop .ab1, .fastq, .fasta, or .gbk (disk, Folder, or Scratchpad)"}
           </p>
           <p className={`text-[11px] ${p.textMuted}`}>
             Mott quality-trimming · circular auto-orientation · CDS impact

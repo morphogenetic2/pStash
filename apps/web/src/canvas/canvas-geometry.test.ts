@@ -208,6 +208,44 @@ describe("track lane packing (linear & circular)", () => {
     expect(wrapItem.lane).not.toBe(earlyItem.lane);
     expect(farItem.lane).toBe(wrapItem.lane);
   });
+
+  it("keeps abutting (directly touching) features aligned on the same lane when minGapBp is 0", () => {
+    const linear = packIntervalsIntoLanes(
+      [
+        { id: "utr", start: 1960, end: 1990, data: "utr" },
+        { id: "cds", start: 1990, end: 2500, data: "cds" },
+        { id: "term", start: 2500, end: 2600, data: "term" },
+      ],
+      3000,
+      { circular: false, minGapBp: 0 }
+    );
+    expect(linear.laneCount).toBe(1);
+    expect(linear.items.every((x) => x.lane === 0)).toBe(true);
+
+    // A 1-bp overlap still pushes to a second lane
+    const overlapping = packIntervalsIntoLanes(
+      [
+        { id: "utr", start: 1960, end: 1991, data: "utr" },
+        { id: "cds", start: 1990, end: 2500, data: "cds" },
+      ],
+      3000,
+      { circular: false, minGapBp: 0 }
+    );
+    expect(overlapping.laneCount).toBe(2);
+
+    // Circular abutting features spanning the full plasmid also stay on a single ring
+    const circular = packIntervalsIntoLanes(
+      [
+        { id: "wrap", start: 900, end: 100, wrapsOrigin: true, data: "wrap" },
+        { id: "mid", start: 100, end: 500, data: "mid" },
+        { id: "end", start: 500, end: 900, data: "end" },
+      ],
+      1000,
+      { circular: true, minGapBp: 0 }
+    );
+    expect(circular.laneCount).toBe(1);
+    expect(circular.items.every((x) => x.lane === 0)).toBe(true);
+  });
 });
 
 describe("radial label de-collision", () => {

@@ -777,7 +777,7 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       }
       return packIntervalsIntoLanes(items, Math.max(1, seqLength), {
         circular: false,
-        minGapBp: 1,
+        minGapBp: 0,
         maxLanes: 4,
       });
     }, [construct.features, seqLength]);
@@ -2587,9 +2587,14 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
               const feat = item.data;
               const sCol = Math.max(0, item.start - rowStartBp);
               const eCol = Math.min(rowLen, item.end - rowStartBp);
-              const x1 = bpToRowX(sCol);
-              const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-              const w = Math.max(4, x2 - x1);
+              const rawX1 = bpToRowX(sCol);
+              const rawX2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
+              const rawW = rawX2 - rawX1;
+              // Crisp 0.5px boundary inset on true start/end edges so touching features on the same lane stay visually distinct
+              const insetLeft = item.start >= rowStartBp && rawW > 6 ? 0.5 : 0;
+              const insetRight = item.end <= rowEndBp && rawW > 6 ? 0.5 : 0;
+              const x1 = rawX1 + insetLeft;
+              const w = Math.max(4, rawW - insetLeft - insetRight);
               const y = rowTop + rm.featureY + lane * rm.featureLaneH;
               const h = rm.featureLaneH - 3;
               const color = getFeatureColor(feat, t);

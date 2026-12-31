@@ -430,8 +430,6 @@ export const CircularMapCanvas = forwardRef<CircularMapCanvasHandle, CircularMap
         data: Feature;
       }> = [];
 
-      const gapBp = Math.max(2, Math.round(seqLength * 0.0005));
-
       for (const f of construct.features) {
         const span = getFeatureCircularSpan(f, seqLength);
         if (span.length <= 0) continue;
@@ -459,12 +457,12 @@ export const CircularMapCanvas = forwardRef<CircularMapCanvasHandle, CircularMap
       return {
         outer: packIntervalsIntoLanes(outerInput, seqLength, {
           circular: true,
-          minGapBp: gapBp,
+          minGapBp: 0,
           maxLanes: 5,
         }),
         inner: packIntervalsIntoLanes(innerInput, seqLength, {
           circular: true,
-          minGapBp: gapBp,
+          minGapBp: 0,
           maxLanes: 5,
         }),
       };

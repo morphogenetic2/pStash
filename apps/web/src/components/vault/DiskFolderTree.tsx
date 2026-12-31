@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import {
+  Activity,
   ChevronDown,
   ChevronRight,
   Copy,
@@ -8,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  Layers,
   Pencil,
   RefreshCw,
   RotateCcw,
@@ -21,7 +23,9 @@ import {
   type DiskVaultEntry,
   countConstructFilesInTree,
   filterDiskVaultTree,
+  getActiveDiskVaultAdapter,
 } from "../../lib/disk-vault";
+import { setDiskFileDragData } from "../../lib/internal-dnd";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import { ConfirmModal, ContextMenu, type ContextMenuItem } from "../common";
 import { getRailTheme } from "./themeClasses";
@@ -40,6 +44,22 @@ function getExtBadgeClass(ext: string | undefined, isDark: boolean): string {
       return isDark
         ? "bg-cyan-500/15 text-cyan-300 border-cyan-500/30"
         : "bg-cyan-50 text-cyan-800 border-cyan-200";
+    case "pstash-bench.json":
+      return isDark
+        ? "bg-amber-500/15 text-amber-300 border-amber-400/35"
+        : "bg-amber-50 text-amber-800 border-amber-300";
+    case "ab1":
+    case "abi":
+    case "fsa":
+    case "scf":
+    case "ztr":
+    case "fastq":
+    case "fq":
+    case "fastq.gz":
+    case "fq.gz":
+      return isDark
+        ? "bg-fuchsia-500/15 text-fuchsia-300 border-fuchsia-400/35"
+        : "bg-fuchsia-50 text-fuchsia-800 border-fuchsia-200";
     case "pstash.json":
       return isDark
         ? "bg-indigo-500/20 text-indigo-300 border-indigo-400/35"
@@ -73,6 +93,9 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
   const activeConstructId = useWorkbenchStore((s) => s.activeConstructId);
   const constructs = useWorkbenchStore((s) => s.constructs);
   const openDiskVaultFile = useWorkbenchStore((s) => s.openDiskVaultFile);
+  const openDiskBenchFile = useWorkbenchStore((s) => s.openDiskBenchFile);
+  const importFiles = useWorkbenchStore((s) => s.importFiles);
+  const addToast = useWorkbenchStore((s) => s.addToast);
   const saveConstructToDiskVault = useWorkbenchStore(
     (s) => s.saveConstructToDiskVault,
   );
@@ -103,6 +126,7 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
   } | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<DiskVaultEntry | null>(null);
+  const [pendingBenchPath, setPendingBenchPath] = useState<string | null>(null);
   const [saveModalTarget, setSaveModalTarget] = useState<{
     open: boolean;
     initialFolder: string;
@@ -152,10 +176,43 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     setExpandedDirs((prev) => ({ ...prev, [relPath]: !prev[relPath] }));
   };
 
-  const handleOpenFile = async (relPath: string) => {
-    setOpeningPath(relPath);
+  const handleOpenFile = async (entry: DiskVaultEntry) => {
+    if (entry.isBenchFile) {
+      if (diskUnsavedIds.length > 0) {
+        setPendingBenchPath(entry.relPath);
+        return;
+      }
+      setOpeningPath(entry.relPath);
+      try {
+        await openDiskBenchFile(entry.relPath);
+      } finally {
+        setOpeningPath(null);
+      }
+      return;
+    }
+    if (entry.isTraceFile) {
+      setOpeningPath(entry.relPath);
+      try {
+        const adapter = getActiveDiskVaultAdapter();
+        if (!adapter) return;
+        const bytes = await adapter.readFile(entry.relPath);
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        await importFiles([new File([copy], entry.name)]);
+      } catch (err) {
+        addToast({
+          kind: "error",
+          title: `Could not read ${entry.name}`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setOpeningPath(null);
+      }
+      return;
+    }
+    setOpeningPath(entry.relPath);
     try {
-      await openDiskVaultFile(relPath);
+      await openDiskVaultFile(entry.relPath);
     } finally {
       setOpeningPath(null);
     }
@@ -238,6 +295,76 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     }
 
     // File entry actions
+    if (entry.isBenchFile) {
+      return [
+        {
+          id: "open-bench",
+          label: "Load Project Bench",
+          icon: <Layers className="w-3.5 h-3.5" />,
+          onSelect: () => void handleOpenFile(entry),
+        },
+        {
+          id: "duplicate-file",
+          label: "Duplicate File",
+          icon: <Copy className="w-3.5 h-3.5" />,
+          separatorBefore: true,
+          onSelect: () => void duplicateDiskVaultFile(entry.relPath),
+        },
+        {
+          id: "rename-file",
+          label: "Rename File",
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setRenamingEntry({ relPath: entry.relPath, kind: "file" });
+            setRenameDraft(entry.name);
+          },
+        },
+        {
+          id: "delete-file",
+          label: "Delete File...",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => setDeleteTarget(entry),
+        },
+      ];
+    }
+
+    if (entry.isTraceFile) {
+      return [
+        {
+          id: "verify-trace",
+          label: "Verify Against Active Plasmid",
+          icon: <Activity className="w-3.5 h-3.5" />,
+          onSelect: () => void handleOpenFile(entry),
+        },
+        {
+          id: "duplicate-file",
+          label: "Duplicate File",
+          icon: <Copy className="w-3.5 h-3.5" />,
+          separatorBefore: true,
+          onSelect: () => void duplicateDiskVaultFile(entry.relPath),
+        },
+        {
+          id: "rename-file",
+          label: "Rename File",
+          icon: <Pencil className="w-3.5 h-3.5" />,
+          onSelect: () => {
+            setRenamingEntry({ relPath: entry.relPath, kind: "file" });
+            setRenameDraft(entry.name);
+          },
+        },
+        {
+          id: "delete-file",
+          label: "Delete File...",
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          separatorBefore: true,
+          onSelect: () => setDeleteTarget(entry),
+        },
+      ];
+    }
+
     const openCid = openConstructIdByPath.get(entry.relPath);
     const isUnsaved = Boolean(openCid && unsavedSet.has(openCid));
     const items: ContextMenuItem[] = [
@@ -245,7 +372,7 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
         id: "open-file",
         label: openCid ? "Switch to Tab" : "Open Construct",
         icon: <Dna className="w-3.5 h-3.5" />,
-        onSelect: () => void handleOpenFile(entry.relPath),
+        onSelect: () => void handleOpenFile(entry),
       },
     ];
     if (isUnsaved && openCid) {
@@ -465,11 +592,21 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
     const isActive = Boolean(openCid && openCid === activeConstructId);
     const isUnsaved = Boolean(openCid && unsavedSet.has(openCid));
     const isOpening = openingPath === node.relPath;
-    const shortExt = node.ext === "pstash.json" ? "pstash" : node.ext ?? "";
+    const shortExt =
+      node.ext === "pstash-bench.json"
+        ? "bench"
+        : node.ext === "pstash.json"
+          ? "pstash"
+          : (node.ext ?? "");
 
     return (
       <div
         key={node.relPath}
+        draggable={!isRenaming && !node.isBenchFile}
+        onDragStart={(e) => {
+          if (isRenaming || node.isBenchFile) return;
+          setDiskFileDragData(e.dataTransfer, node.relPath, node.name);
+        }}
         style={{ paddingLeft: `${padLeft + 6}px` }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -515,14 +652,32 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           <>
             <button
               type="button"
-              onClick={() => void handleOpenFile(node.relPath)}
+              onClick={() => void handleOpenFile(node)}
               disabled={isOpening}
-              title={`${node.relPath}${
-                isUnsaved ? " · Unsaved changes (Ctrl+S to save)" : ""
-              } · Right-click for actions`}
+              title={
+                node.isBenchFile
+                  ? `${node.relPath} · Click to load Project Bench · Right-click for actions`
+                  : node.isTraceFile
+                    ? `${node.relPath} · Click to verify or drag onto Verify / Make Contig`
+                    : `${node.relPath}${
+                        isUnsaved ? " · Unsaved changes (Ctrl+S to save)" : ""
+                      } · Drag onto Verify to align · Right-click for actions`
+              }
               className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer"
             >
-              {node.ext === "dna" ||
+              {node.isBenchFile ? (
+                <Layers
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    t.isDark ? "text-amber-300" : "text-amber-600"
+                  }`}
+                />
+              ) : node.isTraceFile ? (
+                <Activity
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    t.isDark ? "text-fuchsia-300" : "text-fuchsia-600"
+                  }`}
+                />
+              ) : node.ext === "dna" ||
               node.ext === "gb" ||
               node.ext === "gbk" ||
               node.ext === "ape" ? (
@@ -872,6 +1027,24 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           const target = deleteTarget;
           setDeleteTarget(null);
           void deleteDiskVaultEntry(target.relPath, target.kind);
+        }}
+      />
+
+      {/* Unsaved-edits guard before opening a disk Project Bench */}
+      <ConfirmModal
+        isOpen={Boolean(pendingBenchPath)}
+        title={`Load project bench "${pendingBenchPath?.split("/").pop() ?? ""}"?`}
+        description="Loading a project bench replaces the current Scratchpad. You have unsaved edits on disk-backed files that will be discarded if you continue."
+        confirmLabel="Discard Edits & Load Bench"
+        danger
+        isDark={t.isDark}
+        onCancel={() => setPendingBenchPath(null)}
+        onConfirm={() => {
+          if (!pendingBenchPath) return;
+          const relPath = pendingBenchPath;
+          setPendingBenchPath(null);
+          setOpeningPath(relPath);
+          void openDiskBenchFile(relPath).finally(() => setOpeningPath(null));
         }}
       />
 

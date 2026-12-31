@@ -17,6 +17,10 @@ export interface DiskVaultEntry {
   kind: "directory" | "file";
   /** True when the file extension is a supported DNA/RNA/protein/pStash construct format */
   isConstructFile?: boolean;
+  /** True when the file is a saved Project Bench (`.pstash-bench.json`) */
+  isBenchFile?: boolean;
+  /** True when the file is a Sanger/Nanopore sequencing trace/reads file (`.ab1`, `.fastq`, etc.) */
+  isTraceFile?: boolean;
   /** File extension without leading dot (lowercase), e.g. "dna", "gb", "pstash.json" */
   ext?: string;
   children?: DiskVaultEntry[];
@@ -55,7 +59,20 @@ const SKIP_DIR_NAMES = new Set([
 
 const MAX_SCAN_ENTRIES = 10_000;
 
+export const TRACE_DISK_VAULT_EXTENSIONS = [
+  ".ab1",
+  ".abi",
+  ".fsa",
+  ".scf",
+  ".ztr",
+  ".fastq.gz",
+  ".fq.gz",
+  ".fastq",
+  ".fq",
+] as const;
+
 export const SUPPORTED_DISK_VAULT_EXTENSIONS = [
+  ".pstash-bench.json",
   ".pstash.json",
   ".dna",
   ".rna",
@@ -75,11 +92,20 @@ export const SUPPORTED_DISK_VAULT_EXTENSIONS = [
   ".gff",
   ".xdna",
   ".json",
+  ...TRACE_DISK_VAULT_EXTENSIONS,
 ] as const;
+
+export function isTraceDiskVaultFile(filename: string): boolean {
+  const lower = filename.toLowerCase();
+  return TRACE_DISK_VAULT_EXTENSIONS.some((ext) => lower.endsWith(ext));
+}
 
 export function getVaultFileExtension(filename: string): string {
   const lower = filename.toLowerCase();
+  if (lower.endsWith(".pstash-bench.json")) return "pstash-bench.json";
   if (lower.endsWith(".pstash.json")) return "pstash.json";
+  if (lower.endsWith(".fastq.gz")) return "fastq.gz";
+  if (lower.endsWith(".fq.gz")) return "fq.gz";
   const dot = lower.lastIndexOf(".");
   return dot >= 0 ? lower.slice(dot + 1) : "";
 }
@@ -373,12 +399,17 @@ export function buildVaultTreeFromFlatEntries(
     const name = parts[parts.length - 1];
     if (!isSupportedDiskVaultFile(name)) continue;
 
+    const ext = getVaultFileExtension(name);
+    const isBench = ext === "pstash-bench.json";
+    const isTrace = isTraceDiskVaultFile(name);
     const fileNode: DiskVaultEntry = {
       relPath: norm,
       name,
       kind: "file",
-      isConstructFile: true,
-      ext: getVaultFileExtension(name),
+      isConstructFile: !isBench && !isTrace,
+      isBenchFile: isBench,
+      isTraceFile: isTrace,
+      ext,
     };
 
     if (parts.length === 1) {
@@ -612,12 +643,17 @@ export function createBrowserDiskVaultAdapter(
         });
       } else if (handle.kind === "file" && isSupportedDiskVaultFile(name)) {
         counter.count += 1;
+        const ext = getVaultFileExtension(name);
+        const isBench = ext === "pstash-bench.json";
+        const isTrace = isTraceDiskVaultFile(name);
         entries.push({
           relPath,
           name,
           kind: "file",
-          isConstructFile: true,
-          ext: getVaultFileExtension(name),
+          isConstructFile: !isBench && !isTrace,
+          isBenchFile: isBench,
+          isTraceFile: isTrace,
+          ext,
         });
       }
     }

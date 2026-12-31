@@ -108,6 +108,15 @@ import {
   setActiveDiskVaultAdapter,
 } from "../lib/disk-vault";
 import {
+  BENCH_FILE_EXT,
+  type SavedBenchSession,
+  buildBenchSession,
+  loadSavedBenchesFromStorage,
+  parseBenchSession,
+  persistSavedBenchesToStorage,
+  serializeBenchSession,
+} from "../lib/bench-session";
+import {
   PET28A_EGFP_CONSTRUCT,
   PUC19_CONSTRUCT,
   PX330_CAS9_CONSTRUCT,
@@ -1425,6 +1434,7 @@ export interface WorkbenchState {
   diskVaultTree: DiskVaultEntry[];
   diskVaultLoading: boolean;
   diskUnsavedIds: string[];
+  savedBenches: SavedBenchSession[];
   pendingContigTraces: Ab1TraceData[];
   verifySubMode: "verify" | "contig";
 
@@ -1693,6 +1703,14 @@ export interface WorkbenchState {
     relPath: string,
     kind: "file" | "directory",
   ) => Promise<boolean>;
+  clearScratchpad: () => void;
+  saveCurrentBench: (
+    name: string,
+    options?: { saveToDiskFolder?: boolean; folderRelPath?: string },
+  ) => Promise<SavedBenchSession | null>;
+  loadBenchSession: (bench: SavedBenchSession) => Promise<boolean>;
+  openDiskBenchFile: (relPath: string) => Promise<boolean>;
+  deleteSavedBench: (benchId: string) => void;
   saveConstructToVault: (
     constructId?: string,
     invoke?: TauriInvokeFn | null,
@@ -1901,6 +1919,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   diskVaultTree: [],
   diskVaultLoading: false,
   diskUnsavedIds: [],
+  savedBenches: loadSavedBenchesFromStorage(),
   pendingContigTraces: [],
   verifySubMode: "verify",
 
@@ -5017,6 +5036,240 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         description: err instanceof Error ? err.message : String(err),
       });
       return false;
+    }
+  },
+
+  clearScratchpad: () => {
+    set({
+      constructs: [],
+      openTabIds: [],
+      activeConstructId: null,
+      selection: null,
+      cursorBp: null,
+      selectedFeatureId: null,
+      diskSourcesByConstructId: {},
+      diskUnsavedIds: [],
+      dirtyConstructIds: [],
+      undoStack: [],
+      redoStack: [],
+      manualTranslationsByConstruct: {},
+    });
+    schedulePersistDocs(get, set);
+    get().addToast({
+      kind: "info",
+      title: "Cleared scratchpad",
+      description: "All open tabs were closed. Real files on disk were not modified.",
+    });
+  },
+
+  saveCurrentBench: async (name, options) => {
+    const state = get();
+    if (state.constructs.length === 0) {
+      get().addToast({
+        kind: "warning",
+        title: "Scratchpad is empty",
+        description: "Open at least one plasmid or sequence before saving a project bench.",
+      });
+      return null;
+    }
+
+    const cleanName = name.trim() || "Untitled Bench";
+    const existing = state.savedBenches.find(
+      (b) => b.name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    const session = buildBenchSession(
+      cleanName,
+      state.constructs,
+      state.activeConstructId,
+      state.diskSourcesByConstructId,
+      existing?.id,
+    );
+
+    const nextBenches = [
+      session,
+      ...state.savedBenches.filter((b) => b.id !== session.id),
+    ];
+    persistSavedBenchesToStorage(nextBenches);
+    set({ savedBenches: nextBenches });
+
+    let savedDiskRelPath: string | null = null;
+    if (options?.saveToDiskFolder) {
+      const adapter = getActiveDiskVaultAdapter();
+      if (adapter) {
+        try {
+          const cleanBase = sanitizeVaultEntryName(session.name) || "project_bench";
+          const fileName = cleanBase.toLowerCase().endsWith(BENCH_FILE_EXT)
+            ? cleanBase
+            : `${cleanBase}${BENCH_FILE_EXT}`;
+          const normFolder = normalizeVaultRelPath(options.folderRelPath ?? "");
+          const relPath = normFolder ? `${normFolder}/${fileName}` : fileName;
+          await adapter.writeFile(relPath, serializeBenchSession(session));
+          await get().refreshDiskVaultTree();
+          savedDiskRelPath = relPath;
+        } catch (err) {
+          get().addToast({
+            kind: "warning",
+            title: `Saved "${session.name}" locally, but disk write failed`,
+            description: err instanceof Error ? err.message : String(err),
+          });
+          return session;
+        }
+      }
+    }
+
+    const parts: string[] = [];
+    if (session.diskPaths.length > 0) {
+      parts.push(`${session.diskPaths.length} folder file${session.diskPaths.length === 1 ? "" : "s"}`);
+    }
+    if (session.inlineConstructs.length > 0) {
+      parts.push(`${session.inlineConstructs.length} scratch item${session.inlineConstructs.length === 1 ? "" : "s"}`);
+    }
+    get().addToast({
+      kind: "success",
+      title: `Saved bench "${session.name}"`,
+      description: savedDiskRelPath
+        ? `${parts.join(" · ")} · wrote ${savedDiskRelPath}`
+        : parts.join(" · "),
+    });
+    return session;
+  },
+
+  loadBenchSession: async (bench) => {
+    set({
+      constructs: [],
+      openTabIds: [],
+      activeConstructId: null,
+      selection: null,
+      cursorBp: null,
+      selectedFeatureId: null,
+      diskSourcesByConstructId: {},
+      diskUnsavedIds: [],
+      dirtyConstructIds: [],
+      undoStack: [],
+      redoStack: [],
+      manualTranslationsByConstruct: {},
+    });
+
+    const reservedIds = new Set<string>();
+    const inlineLoaded: Construct[] = [];
+    for (const raw of bench.inlineConstructs) {
+      const clean = sanitizeConstruct(raw);
+      if (!clean) continue;
+      clean.id = allocateUniqueId(clean.id, reservedIds);
+      inlineLoaded.push(clean);
+    }
+    if (inlineLoaded.length > 0) {
+      get().addConstructsBatch(inlineLoaded);
+    }
+
+    const adapter = getActiveDiskVaultAdapter();
+    const missingDiskPaths: string[] = [];
+    let skippedBecauseDisconnected = 0;
+
+    if (bench.diskPaths.length > 0) {
+      if (!adapter) {
+        skippedBecauseDisconnected = bench.diskPaths.length;
+      } else {
+        for (const relPath of bench.diskPaths) {
+          const ok = await get().openDiskVaultFile(relPath);
+          if (!ok) {
+            missingDiskPaths.push(relPath);
+          }
+        }
+      }
+    }
+
+    // Restore active tab cleanly
+    const after = get();
+    let restoredActiveId: string | null = null;
+    if (bench.activeTarget?.kind === "disk") {
+      const match = Object.entries(after.diskSourcesByConstructId).find(
+        ([cid, src]) =>
+          src.path === bench.activeTarget?.ref &&
+          after.constructs.some((c) => c.id === cid),
+      );
+      if (match) restoredActiveId = match[0];
+    } else if (bench.activeTarget?.kind === "inline") {
+      const match = inlineLoaded.find((c) => c.name === bench.activeTarget?.ref);
+      if (match) restoredActiveId = match.id;
+    }
+
+    if (restoredActiveId) {
+      after.selectConstruct(restoredActiveId);
+    } else if (after.constructs.length > 0) {
+      after.selectConstruct(after.constructs[0].id);
+    }
+
+    schedulePersistDocs(get, set);
+
+    const totalLoaded = get().constructs.length;
+    if (skippedBecauseDisconnected > 0) {
+      get().addToast({
+        kind: "warning",
+        title: `Loaded "${bench.name}" (${totalLoaded} opened)`,
+        description: `Connect your project folder to also reopen ${skippedBecauseDisconnected} folder file${skippedBecauseDisconnected === 1 ? "" : "s"}.`,
+      });
+    } else if (missingDiskPaths.length > 0) {
+      get().addToast({
+        kind: "warning",
+        title: `Loaded "${bench.name}" with ${missingDiskPaths.length} missing file${missingDiskPaths.length === 1 ? "" : "s"}`,
+        description: `Not found on disk: ${missingDiskPaths.slice(0, 2).join(", ")}${missingDiskPaths.length > 2 ? "…" : ""}`,
+      });
+    } else {
+      get().addToast({
+        kind: "success",
+        title: `Loaded bench "${bench.name}"`,
+        description: `${totalLoaded} construct${totalLoaded === 1 ? "" : "s"} restored to scratchpad.`,
+      });
+    }
+    return true;
+  },
+
+  openDiskBenchFile: async (relPath) => {
+    const adapter = getActiveDiskVaultAdapter();
+    if (!adapter) {
+      get().addToast({
+        kind: "warning",
+        title: "No folder connected",
+        description: "Open or reconnect your plasmid folder first.",
+      });
+      return false;
+    }
+    try {
+      const bytes = await adapter.readFile(relPath);
+      const rawText = new TextDecoder().decode(bytes);
+      const parsed = parseBenchSession(rawText);
+      if (!parsed) {
+        get().addToast({
+          kind: "error",
+          title: `Invalid bench file: ${relPath.split("/").pop() || relPath}`,
+          description: "File is not a valid pStash project bench JSON (pstash.bench.v1).",
+        });
+        return false;
+      }
+      return await get().loadBenchSession(parsed);
+    } catch (err) {
+      get().addToast({
+        kind: "error",
+        title: `Could not open bench ${relPath}`,
+        description: err instanceof Error ? err.message : String(err),
+      });
+      return false;
+    }
+  },
+
+  deleteSavedBench: (benchId) => {
+    const state = get();
+    const target = state.savedBenches.find((b) => b.id === benchId);
+    const nextBenches = state.savedBenches.filter((b) => b.id !== benchId);
+    persistSavedBenchesToStorage(nextBenches);
+    set({ savedBenches: nextBenches });
+    if (target) {
+      get().addToast({
+        kind: "info",
+        title: `Removed saved bench "${target.name}"`,
+        description: "Any .pstash-bench.json file on disk was not deleted.",
+      });
     }
   },
 

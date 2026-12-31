@@ -305,7 +305,7 @@ export const LinearMapCanvas = forwardRef<LinearMapCanvasHandle, LinearMapCanvas
       }
       return packIntervalsIntoLanes(items, seqLength, {
         circular: false,
-        minGapBp: Math.max(4, Math.round(seqLength * 0.002)),
+        minGapBp: 0,
         maxLanes: 6,
       });
     }, [construct.features, seqLength]);

@@ -8,10 +8,13 @@ import {
 import {
   ArrowRightLeft,
   Check,
+  ChevronDown,
   Copy,
   Download,
+  Eraser,
   FileUp,
   FolderOpen,
+  Layers,
   Pencil,
   Plus,
   RefreshCw,
@@ -32,11 +35,22 @@ import { getRailTheme } from "./themeClasses";
 import { DiskFolderTree } from "./DiskFolderTree";
 import {
   type BrowserDirectoryHandleLike,
+  collectFolderRelPaths,
   loadLastBrowserVaultHandle,
+  sanitizeVaultEntryName,
   supportsBrowserDirectoryPicker,
 } from "../../lib/disk-vault";
+import {
+  BENCH_FILE_EXT,
+  type SavedBenchSession,
+  isBenchFileName,
+  parseBenchSession,
+  serializeBenchSession,
+} from "../../lib/bench-session";
+import { setConstructDragData } from "../../lib/internal-dnd";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
+  ConfirmModal,
   ContextMenu,
   type ContextMenuItem,
   VerificationStatusIcon,
@@ -63,6 +77,7 @@ export const SUPPORTED_IMPORT_EXTENSIONS = [
   ".geneious",
   ".ma4",
   ".sbol",
+  ".pstash-bench.json",
   ".pstash.json",
   ".json",
   ".ab1",
@@ -216,14 +231,30 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   const t = getRailTheme(theme);
   const diskVaultMode = useWorkbenchStore((s) => s.diskVaultMode);
   const diskVaultName = useWorkbenchStore((s) => s.diskVaultName);
+  const diskVaultTree = useWorkbenchStore((s) => s.diskVaultTree);
+  const diskUnsavedIds = useWorkbenchStore((s) => s.diskUnsavedIds);
+  const savedBenches = useWorkbenchStore((s) => s.savedBenches);
   const connectBrowserVaultFolder = useWorkbenchStore(
     (s) => s.connectBrowserVaultFolder,
   );
+  const clearScratchpad = useWorkbenchStore((s) => s.clearScratchpad);
+  const saveCurrentBench = useWorkbenchStore((s) => s.saveCurrentBench);
+  const loadBenchSession = useWorkbenchStore((s) => s.loadBenchSession);
+  const deleteSavedBench = useWorkbenchStore((s) => s.deleteSavedBench);
+  const addToast = useWorkbenchStore((s) => s.addToast);
   const [vaultViewMode, setVaultViewMode] = useState<"folder" | "scratchpad">(
     diskVaultMode ? "folder" : "scratchpad",
   );
   const [savedHandle, setSavedHandle] =
     useState<BrowserDirectoryHandleLike | null>(null);
+  const [benchesOpen, setBenchesOpen] = useState(false);
+  const [benchNameDraft, setBenchNameDraft] = useState("");
+  const [saveBenchToDisk, setSaveBenchToDisk] = useState(true);
+  const [benchFolderRelPath, setBenchFolderRelPath] = useState("");
+  const [savingBench, setSavingBench] = useState(false);
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [pendingLoadBench, setPendingLoadBench] =
+    useState<SavedBenchSession | null>(null);
   const [query, setQuery] = useState("");
   const [isDragging, setIsDragging] = useState(false);
   const [openExportId, setOpenExportId] = useState<string | null>(null);
@@ -389,6 +420,90 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
     }
   };
 
+  const diskFolders = useMemo(
+    () => collectFolderRelPaths(diskVaultTree),
+    [diskVaultTree],
+  );
+
+  const unsavedDiskNames = useMemo(() => {
+    if (diskUnsavedIds.length === 0) return [];
+    const setIds = new Set(diskUnsavedIds);
+    return constructs.filter((c) => setIds.has(c.id)).map((c) => c.name);
+  }, [constructs, diskUnsavedIds]);
+
+  const requestLoadBench = (bench: SavedBenchSession) => {
+    if (diskUnsavedIds.length > 0) {
+      setPendingLoadBench(bench);
+      return;
+    }
+    setBenchesOpen(false);
+    void loadBenchSession(bench);
+  };
+
+  const handleSaveBenchSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = benchNameDraft.trim();
+    if (!trimmed || constructs.length === 0) return;
+    setSavingBench(true);
+    try {
+      const saved = await saveCurrentBench(trimmed, {
+        saveToDiskFolder: Boolean(diskVaultMode && saveBenchToDisk),
+        folderRelPath: benchFolderRelPath,
+      });
+      if (saved) {
+        setBenchNameDraft("");
+      }
+    } finally {
+      setSavingBench(false);
+    }
+  };
+
+  const handleDownloadBenchJson = (bench: SavedBenchSession) => {
+    const cleanBase = sanitizeVaultEntryName(bench.name) || "project_bench";
+    const filename = cleanBase.toLowerCase().endsWith(BENCH_FILE_EXT)
+      ? cleanBase
+      : `${cleanBase}${BENCH_FILE_EXT}`;
+    const blob = new Blob([serializeBenchSession(bench)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const processIncomingFiles = async (files: FileList) => {
+    const list = Array.from(files);
+    const benchFile = list.find((f) => isBenchFileName(f.name));
+    if (benchFile) {
+      try {
+        const text = await benchFile.text();
+        const parsed = parseBenchSession(text);
+        if (parsed) {
+          requestLoadBench(parsed);
+        } else {
+          addToast({
+            kind: "error",
+            title: `Invalid bench file: ${benchFile.name}`,
+            description: "Expected a valid pstash.bench.v1 JSON file.",
+          });
+        }
+      } catch (err) {
+        addToast({
+          kind: "error",
+          title: `Could not read ${benchFile.name}`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      if (list.length === 1) return;
+    }
+    onImportFiles(files);
+  };
+
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -396,14 +511,14 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
     setIsDragging(false);
     const files = e.dataTransfer.files;
     if (files && files.length > 0) {
-      onImportFiles(files);
+      void processIncomingFiles(files);
     }
   };
 
   const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (files && files.length > 0) {
-      onImportFiles(files);
+      void processIncomingFiles(files);
     }
     e.target.value = "";
   };
@@ -666,6 +781,188 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
 
         {vaultViewMode === "scratchpad" && (
           <>
+        {/* Project Bench Switcher & Clear Scratchpad Row */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setBenchesOpen((v) => !v)}
+            aria-expanded={benchesOpen}
+            title="Save or reopen a named Project Bench (.pstash-bench.json)"
+            className={`inline-flex flex-1 items-center justify-between gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              benchesOpen
+                ? t.isDark
+                  ? "border-amber-400/40 bg-amber-500/15 text-amber-200"
+                  : "border-amber-300 bg-amber-50 text-amber-900"
+                : t.isDark
+                  ? "border-white/[0.10] bg-white/[0.04] text-slate-200 hover:bg-white/[0.08]"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+              <Layers
+                className={`h-3.5 w-3.5 shrink-0 ${
+                  t.isDark ? "text-amber-300" : "text-amber-600"
+                }`}
+              />
+              <span className="truncate">Benches</span>
+              {savedBenches.length > 0 && (
+                <span className="font-mono text-[10px] opacity-75">
+                  ({savedBenches.length})
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              className={`h-3 w-3 shrink-0 transition-transform ${
+                benchesOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+
+          <button
+            type="button"
+            disabled={constructs.length === 0}
+            onClick={() => setConfirmClearOpen(true)}
+            title="Close all open tabs in the Scratchpad (does not delete files on disk)"
+            className={`inline-flex items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              t.isDark
+                ? "border-white/[0.10] bg-white/[0.04] text-slate-300 hover:border-rose-500/40 hover:bg-rose-500/15 hover:text-rose-200"
+                : "border-slate-200 bg-white text-slate-700 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-700"
+            }`}
+          >
+            <Eraser className="h-3.5 w-3.5 shrink-0" />
+            <span>Clear</span>
+          </button>
+        </div>
+
+        {/* Collapsible Project Benches Tray */}
+        {benchesOpen && (
+          <div
+            className={`rounded-lg border p-2 space-y-2 text-xs ${
+              t.isDark
+                ? "border-amber-400/25 bg-amber-500/[0.05]"
+                : "border-amber-200 bg-amber-50/60"
+            }`}
+          >
+            <form onSubmit={(e) => void handleSaveBenchSubmit(e)} className="space-y-1.5">
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  value={benchNameDraft}
+                  onChange={(e) => setBenchNameDraft(e.target.value)}
+                  placeholder="Project bench name..."
+                  aria-label="Project bench name"
+                  className={`flex-1 min-w-0 rounded border px-2 py-1 text-[11px] outline-none ${t.inputBg}`}
+                />
+                <button
+                  type="submit"
+                  disabled={!benchNameDraft.trim() || constructs.length === 0 || savingBench}
+                  title="Save current scratchpad as a reusable bench"
+                  className="shrink-0 inline-flex items-center gap-1 rounded bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  <Save className="h-3 w-3" />
+                  <span>Save</span>
+                </button>
+              </div>
+
+              {diskVaultMode && (
+                <div className="space-y-1">
+                  <label
+                    className={`flex items-center gap-1.5 text-[10.5px] cursor-pointer select-none ${
+                      t.isDark ? "text-slate-300" : "text-slate-700"
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={saveBenchToDisk}
+                      onChange={(e) => setSaveBenchToDisk(e.target.checked)}
+                      className="rounded border-slate-500 accent-indigo-500"
+                    />
+                    <span>Also write .pstash-bench.json to folder</span>
+                  </label>
+                  {saveBenchToDisk && (
+                    <select
+                      value={benchFolderRelPath}
+                      onChange={(e) => setBenchFolderRelPath(e.target.value)}
+                      aria-label="Target folder for bench file"
+                      className={`w-full rounded border px-1.5 py-0.5 text-[10.5px] font-mono outline-none ${t.inputBg}`}
+                    >
+                      <option value="">
+                        {diskVaultName ?? "Folder"} (root)
+                      </option>
+                      {diskFolders.map((dir) => (
+                        <option key={dir} value={dir}>
+                          {dir}/
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+            </form>
+
+            {savedBenches.length === 0 ? (
+              <p className={`text-[10.5px] leading-snug ${t.textMuted}`}>
+                Group your open plasmids &amp; proteins into a Project Bench to switch projects in 1 click.
+              </p>
+            ) : (
+              <ul className="max-h-40 overflow-y-auto space-y-1 pt-1 border-t border-white/[0.08]">
+                {savedBenches.map((bench) => (
+                  <li
+                    key={bench.id}
+                    className={`flex items-center gap-1 rounded-md px-1.5 py-1 transition-colors ${
+                      t.isDark
+                        ? "bg-white/[0.04] hover:bg-white/[0.08]"
+                        : "bg-white/90 hover:bg-white border border-slate-200/80"
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => requestLoadBench(bench)}
+                      title={`Load "${bench.name}" (${bench.diskPaths.length} folder, ${bench.inlineConstructs.length} scratch)`}
+                      className="flex-1 min-w-0 text-left cursor-pointer"
+                    >
+                      <div className={`truncate text-[11px] font-semibold ${t.textPrimary}`}>
+                        {bench.name}
+                      </div>
+                      <div className={`text-[10px] font-mono ${t.textMuted}`}>
+                        {bench.diskPaths.length > 0 && `${bench.diskPaths.length} folder`}
+                        {bench.diskPaths.length > 0 && bench.inlineConstructs.length > 0 && " · "}
+                        {bench.inlineConstructs.length > 0 && `${bench.inlineConstructs.length} scratch`}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadBenchJson(bench)}
+                      title="Download as open .pstash-bench.json file"
+                      aria-label={`Download ${bench.name} JSON`}
+                      className={`p-1 rounded cursor-pointer ${
+                        t.isDark
+                          ? "text-slate-400 hover:bg-white/10 hover:text-indigo-300"
+                          : "text-slate-500 hover:bg-slate-100 hover:text-indigo-700"
+                      }`}
+                    >
+                      <Download className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteSavedBench(bench.id)}
+                      title="Remove from saved benches list"
+                      aria-label={`Remove ${bench.name}`}
+                      className={`p-1 rounded cursor-pointer ${
+                        t.isDark
+                          ? "text-slate-400 hover:bg-rose-500/20 hover:text-rose-300"
+                          : "text-slate-500 hover:bg-rose-50 hover:text-rose-600"
+                      }`}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
         <button
           type="button"
           onClick={onOpenMigrationWizard}
@@ -816,6 +1113,11 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
               return (
                 <li
                   key={construct.id}
+                  draggable={!isRenaming}
+                  onDragStart={(e) => {
+                    if (isRenaming) return;
+                    setConstructDragData(e.dataTransfer, construct.id, construct.name);
+                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     setContextMenu({ x: e.clientX, y: e.clientY, construct });
@@ -1155,6 +1457,52 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
         isDark={t.isDark}
         ariaLabel="Vault construct actions"
         onClose={() => setContextMenu(null)}
+      />
+
+      {/* Clear Scratchpad Confirmation */}
+      <ConfirmModal
+        isOpen={confirmClearOpen}
+        title="Clear Scratchpad?"
+        description={`Closes all ${constructs.length} open construct${constructs.length === 1 ? "" : "s"} in your working bench so you can start fresh. Real files saved on disk will not be deleted.`}
+        details={[
+          ...(unsavedDiskNames.length > 0
+            ? [
+                `Unsaved edits to disk files will be discarded: ${unsavedDiskNames.join(", ")}`,
+              ]
+            : []),
+          "Tip: Save a Project Bench first if you want to reopen this set later.",
+        ]}
+        confirmLabel="Clear Scratchpad"
+        danger={unsavedDiskNames.length > 0}
+        isDark={t.isDark}
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          setConfirmClearOpen(false);
+          clearScratchpad();
+        }}
+      />
+
+      {/* Unsaved-edits guard before switching to a Saved Bench */}
+      <ConfirmModal
+        isOpen={Boolean(pendingLoadBench)}
+        title={`Load "${pendingLoadBench?.name ?? ""}"?`}
+        description="Loading a project bench replaces the current Scratchpad. You have unsaved edits on disk-backed files that have not been saved yet."
+        details={
+          unsavedDiskNames.length > 0
+            ? [`Unsaved disk files: ${unsavedDiskNames.join(", ")}`]
+            : undefined
+        }
+        confirmLabel="Discard Edits & Load Bench"
+        danger
+        isDark={t.isDark}
+        onCancel={() => setPendingLoadBench(null)}
+        onConfirm={() => {
+          if (!pendingLoadBench) return;
+          const target = pendingLoadBench;
+          setPendingLoadBench(null);
+          setBenchesOpen(false);
+          void loadBenchSession(target);
+        }}
       />
     </div>
   );
