@@ -112,16 +112,17 @@ export function computeGelMigration(
   const clampedSize = Math.max(1, apparentSizeBp);
   const runScale = (voltageV * runTimeMin) / (100 * 45);
 
-  // Ferguson retardation coefficient K_R(L) increases smoothly and strictly monotonically for all L >= 1 bp
-  const logTerm = Math.log10(clampedSize + 5);
-  const kr = 0.04 + 0.16 * Math.pow(logTerm, 1.15);
+  // Ferguson retardation coefficient K_R(L) increases smoothly and strictly monotonically for all L >= 1 bp,
+  // calibrated to match real 0.5%-3.0% agarose gels (e.g. 1% TAE @ 100V/45m: 10 kb ~15%, 1 kb ~49%, 100 bp ~84%).
+  const logTerm = Math.log10(clampedSize + 10);
+  const kr = 0.015 + 0.095 * Math.pow(logTerm, 1.95);
 
-  // Relative electrophoretic mobility mu = mu0 * 10^(-K_R * C^0.72 * 0.52)
-  const rawMobility = Math.pow(10, -kr * Math.pow(clampedGel, 0.72) * 0.52);
+  // Relative electrophoretic mobility mu = mu0 * 10^(-K_R * C^0.68)
+  const rawMobility = Math.pow(10, -kr * Math.pow(clampedGel, 0.68));
 
-  // Scale by run progress (V * t) and soft-bound into (0, 1) without flat-clamping large/small fragments
-  const scaled = rawMobility * Math.pow(runScale, 0.55);
-  const normalized = scaled / (scaled + 0.22);
+  // Scale linearly-like from the well by run progress (V * t) and soft-saturate smoothly into (0, 1)
+  const scaled = rawMobility * 4.5 * Math.pow(runScale, 0.8);
+  const normalized = 1 - Math.exp(-scaled);
   return Number(Math.max(0.0001, Math.min(0.9999, normalized)).toFixed(6));
 }
 

@@ -201,11 +201,13 @@ function drawRealisticBand(
   intensity: number,
   isReference: boolean,
   mode: CanvasThemeMode,
-  dye: DyePalette
+  dye: DyePalette,
+  bloomScale = 1.0
 ): void {
   const clampedInt = Math.max(0.12, Math.min(1.6, intensity));
+  const clampedBloom = Math.max(0.55, Math.min(1.65, bloomScale));
   const coreH = thickness * (isReference ? 1.28 : 1);
-  const smile = Math.min(1.8, coreH * 0.22);
+  const smile = Math.min(2.4, coreH * 0.22 * clampedBloom);
 
   const traceBandShape = (padX: number, padY: number) => {
     const bx = x - padX;
@@ -227,8 +229,8 @@ function drawRealisticBand(
     // Pass 1 & 2: Fast GPU-friendly additive feathered bloom (replaces expensive shadowBlur)
     ctx.globalCompositeOperation = "lighter";
 
-    const outerSpreadY = coreH * 0.9 + 5 + clampedInt * 5.5;
-    const outerSpreadX = 5 + clampedInt * 3.5;
+    const outerSpreadY = (coreH * 0.9 + 5 + clampedInt * 5.5) * clampedBloom;
+    const outerSpreadX = (5 + clampedInt * 3.5) * clampedBloom;
     const outerGrad = ctx.createLinearGradient(0, y - outerSpreadY, 0, y + outerSpreadY);
     const outerAlpha = Math.min(0.28, 0.12 * clampedInt);
     outerGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
@@ -248,8 +250,8 @@ function drawRealisticBand(
     ctx.fill();
 
     // Inner concentrated UV bloom
-    const midSpreadY = coreH * 0.6 + 2.4 + clampedInt * 2.2;
-    const midSpreadX = 2.5 + clampedInt * 1.2;
+    const midSpreadY = (coreH * 0.6 + 2.4 + clampedInt * 2.2) * clampedBloom;
+    const midSpreadX = (2.5 + clampedInt * 1.2) * clampedBloom;
     const midGrad = ctx.createLinearGradient(0, y - midSpreadY, 0, y + midSpreadY);
     const midAlpha = Math.min(0.52, 0.24 + clampedInt * 0.18);
     midGrad.addColorStop(0, "rgba(0, 0, 0, 0)");
@@ -281,7 +283,7 @@ function drawRealisticBand(
     ctx.fill();
   } else {
     // Light Mode: Inverted monochrome publication gel (soft feathered charcoal on pure white)
-    const featherY = coreH * 0.65 + 2.2 + clampedInt * 1.4;
+    const featherY = (coreH * 0.65 + 2.2 + clampedInt * 1.4) * clampedBloom;
     const featherGrad = ctx.createLinearGradient(0, y - featherY, 0, y + featherY);
     const featherAlpha = Math.min(0.24, 0.11 * clampedInt);
     featherGrad.addColorStop(0, "rgba(15, 23, 42, 0)");
@@ -477,14 +479,20 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
         const wellW = Math.max(4, Math.min(54, Math.min(lanePitch * 0.62, lanePitch - 2)));
         const wellH = 9;
         const wellY = gelTop + 14;
-        const runTop = wellY + wellH + 14;
+        const runTop = wellY + wellH + 4;
         const runBottom = gelBottom - 16;
         const runH = Math.max(60, runBottom - runTop);
 
-        // Optional tracking dye front band gliding smoothly down from wells
+        // Optional tracking dye front band gliding smoothly down from wells (scales with V * t)
+        const runScale = Math.max(0.05, (sim.voltageV * sim.runTimeMin) / 4500);
+        const dyeScaleTerm = Math.pow(runScale, 0.55);
+        const dyeFrontFrac = Math.max(
+          0.16,
+          Math.min(0.97, (dyeScaleTerm / (dyeScaleTerm + 0.14)) * 1.07),
+        );
         if (p.showDyeFront) {
           const startFrontY = wellY + wellH + 6;
-          const targetFrontY = runTop + runH * 0.94;
+          const targetFrontY = runTop + runH * dyeFrontFrac;
           const frontY = startFrontY + (targetFrontY - startFrontY) * migrationProgress;
           ctx.save();
           ctx.globalAlpha = fadeAlpha;
@@ -496,6 +504,11 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
           ctx.fillRect(gelLeft + 6, frontY - 8, gelW - 12, 16);
           ctx.restore();
         }
+
+        // Voltage sharpness / subtle Joule broadening: lower V = tighter/crisper bands, higher V = slightly broader/warmer
+        const voltageDelta = Math.max(-1, Math.min(1.5, (sim.voltageV - 100) / 50));
+        const voltageThicknessScale = 1 + voltageDelta * 0.24;
+        const voltageBloomScale = 1 + voltageDelta * 0.36;
 
         const rects: BandRect[] = [];
 
@@ -531,19 +544,22 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
           ctx.restore();
 
           const laneFragments = p.fragmentsByLane?.[lane.id];
-          const startBandY = wellY + wellH + 3;
+          const startBandY = wellY + wellH + 2;
 
           lane.bands.forEach((band, bandIdx) => {
-            const mig = Math.max(0.02, Math.min(0.98, band.relativeMigration));
+            const mig = Math.max(0.005, Math.min(0.985, band.relativeMigration));
             const targetBandY = runTop + mig * runH;
             const bandY = startBandY + (targetBandY - startBandY) * migrationProgress;
             const bandW = wellW * 0.96;
             const bandX = centerX - bandW / 2;
 
-            // Stacked thin (1.8px) at well bottom, smoothly broadening as bands separate
-            const baseThickness = Math.max(2.6, Math.min(5.5, 2.8 + mig * 2.2));
+            // Stacked thin (1.8px) at well bottom, smoothly broadening as bands separate + subtle voltage sharpness
+            const baseThickness = Math.max(
+              2.0,
+              Math.min(6.4, (2.8 + mig * 2.2) * voltageThicknessScale),
+            );
             const thickness =
-              1.8 + (baseThickness - 1.8) * (0.25 + 0.75 * migrationProgress);
+              1.6 + (baseThickness - 1.6) * (0.25 + 0.75 * migrationProgress);
             const effIntensity =
               band.intensity * p.exposure * fadeAlpha * (0.65 + 0.35 * migrationProgress);
 
@@ -556,7 +572,8 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
               effIntensity,
               Boolean(band.isReferenceBand),
               t.mode,
-              d
+              d,
+              voltageBloomScale
             );
 
             const matchedFragment =
@@ -598,8 +615,8 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
             const items = ladderLane.bands
               .map((band) => ({
                 band,
-                anchorY: runTop + Math.max(0.02, Math.min(0.98, band.relativeMigration)) * runH,
-                y: runTop + Math.max(0.02, Math.min(0.98, band.relativeMigration)) * runH,
+                anchorY: runTop + Math.max(0.005, Math.min(0.985, band.relativeMigration)) * runH,
+                y: runTop + Math.max(0.005, Math.min(0.985, band.relativeMigration)) * runH,
                 label: band.label || formatBp(band.sizeBp, true),
               }))
               .sort((a, b) => a.anchorY - b.anchorY);

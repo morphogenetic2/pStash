@@ -6,10 +6,13 @@ import {
   FlaskConical,
   Image as ImageIcon,
   Layers,
+  Maximize2,
+  Moon,
   Pencil,
   Play,
   Plus,
   RotateCcw,
+  Sun,
   Trash2,
   Upload,
   X,
@@ -19,6 +22,7 @@ import {
   resolveEnzymes,
   simulateAgaroseGel,
   simulateDigest,
+  type Construct,
   type DigestFragment,
   type DnaLadder,
   type GelLaneInput,
@@ -52,6 +56,11 @@ import {
   SCIENTIFIC_HELP,
 } from "./MetricHelpPopover";
 import { CustomLadderModal } from "./CustomLadderModal";
+import { GelStudioModal } from "./GelStudioModal";
+import {
+  AddGelSampleModal,
+  type AddGelSampleSelection,
+} from "./AddGelSampleModal";
 
 export interface AgaroseGelPanelProps extends InspectorPanelProps {
   pendingGelEnzymes?: string[] | null;
@@ -63,6 +72,8 @@ interface CustomLaneSpec {
   label: string;
   kind: "undigested" | "digest";
   enzymes: string[];
+  /** Optional external/other plasmid sequence for multi-sample QC comparison gels */
+  sourceConstruct?: Construct;
 }
 
 const QUICK_DIGEST_PRESETS: Array<{ label: string; enzymes: string[] }> = [
@@ -163,6 +174,14 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
 
   const [lanes, setLanes] = useState<CustomLaneSpec[]>(makeInitialLanes);
   const [agarosePercent, setAgarosePercent] = useState(1.0);
+  const [runTimeMin, setRunTimeMin] = useState(45);
+  const [voltageV, setVoltageV] = useState(100);
+  const [gelThemeMode, setGelThemeMode] = useState<"dark" | "light">(theme);
+  const [exposure, setExposure] = useState(1.0);
+  const [showLadderLabels, setShowLadderLabels] = useState(true);
+  const [showDyeFront, setShowDyeFront] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [addSampleModalOpen, setAddSampleModalOpen] = useState(false);
   const [ladderId, setLadderId] = useState<string>(DEFAULT_LADDER_ID);
   const [customLadderModalOpen, setCustomLadderModalOpen] = useState(false);
   const [editingLadder, setEditingLadder] = useState<DnaLadder | null>(null);
@@ -259,21 +278,22 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
     }
     const fragMap: Record<string, DigestFragment[]> = {};
     const laneInputs: GelLaneInput[] = lanes.map((spec) => {
+      const target = spec.sourceConstruct ?? construct;
       if (spec.kind === "undigested") {
         return {
           id: spec.id,
           label: spec.label,
           kind: "undigested",
-          construct,
+          construct: target,
         };
       }
-      const fragments = simulateDigest(construct, spec.enzymes);
+      const fragments = simulateDigest(target, spec.enzymes);
       fragMap[spec.id] = fragments;
       return {
         id: spec.id,
         label: spec.label,
         kind: "digest",
-        construct,
+        construct: target,
         enzymes: spec.enzymes,
         fragments,
       };
@@ -286,12 +306,14 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
 
     const sim = simulateAgaroseGel(laneInputs, {
       agarosePercent,
+      voltageV,
+      runTimeMin,
       ladderId,
       ladders: customLadderMap,
       includeLadder: true,
     });
     return { simulation: sim, fragmentsByLane: fragMap };
-  }, [construct, lanes, agarosePercent, ladderId, customLadders]);
+  }, [construct, lanes, agarosePercent, voltageV, runTimeMin, ladderId, customLadders]);
 
   if (!isDnaConstruct(construct)) {
     return (
@@ -385,9 +407,9 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
     if (!simulation) return;
     const { fontSans, fontMono } = getCanvasFonts(useWorkbenchStore.getState().fontPreset);
     const svg = exportGelSvg(simulation, {
-      theme,
+      theme: gelThemeMode,
       title: `${construct.name} — Virtual Agarose Gel`,
-      showLadderLabels: true,
+      showLadderLabels,
       fontSans,
       fontMono,
     });
@@ -395,12 +417,66 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
     downloadTextFile(svg, `${safeName}_gel.svg`, "image/svg+xml;charset=utf-8");
   };
 
-  const handleExportPng = () => {
+  const exportPngFromHandle = (handle: AgaroseGelCanvasHandle | null) => {
     if (!simulation) return;
-    const dataUrl = gelRef.current?.exportPng();
+    const dataUrl = handle?.exportPng();
     if (!dataUrl) return;
     const safeName = construct.name.replace(/[^a-zA-Z0-9_-]/g, "_");
     downloadDataUrl(dataUrl, `${safeName}_gel.png`);
+  };
+
+  const handleExportPng = () => exportPngFromHandle(gelRef.current);
+
+  const addUncutLane = () => {
+    setLanes((prev) => [
+      { id: `lane-uncut-${Date.now()}`, label: "Uncut", kind: "undigested", enzymes: [] },
+      ...prev,
+    ]);
+    setRunTrigger((n) => n + 1);
+  };
+
+  const handleAddSampleLanes = (selection: AddGelSampleSelection) => {
+    const newSpecs: CustomLaneSpec[] = selection.constructs.map((c, idx) => {
+      const suffix =
+        selection.kind === "digest" && selection.enzymes.length > 0
+          ? ` (${selection.enzymes.join("+")})`
+          : "";
+      return {
+        id: `lane-sample-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        label: `${c.name}${suffix}`,
+        kind: selection.kind,
+        enzymes: selection.kind === "digest" ? [...selection.enzymes] : [],
+        sourceConstruct: c,
+      };
+    });
+    if (newSpecs.length === 0) return;
+    setLanes((prev) => [...prev, ...newSpecs]);
+    setRunTrigger((n) => n + 1);
+    addToast({
+      kind: "success",
+      title: `Added ${newSpecs.length} sample lane${newSpecs.length === 1 ? "" : "s"}`,
+      description:
+        selection.kind === "digest"
+          ? `Digested with ${selection.enzymes.join(" + ")}`
+          : "Uncut / native conformation",
+    });
+  };
+
+  const handleClearLanes = () => {
+    setLanes([]);
+    setSelectedHit(null);
+    setHoveredHit(null);
+    setEnzymeInputError(null);
+  };
+
+  const handleBandSelect = (hit: GelBandHit) => {
+    setSelectedHit(hit);
+    const laneSpec = lanes.find((l) => l.id === hit.laneId);
+    const belongsToActive =
+      !laneSpec?.sourceConstruct || laneSpec.sourceConstruct.id === construct.id;
+    if (hit.fragment && belongsToActive) {
+      selectFragmentOnMap(hit.fragment);
+    }
   };
 
   const inspected = hoveredHit ?? selectedHit;
@@ -429,18 +505,28 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
             <button
               type="button"
               disabled={isEmptySeq}
+              onClick={() => setStudioOpen(true)}
+              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonPrimary}`}
+              title="Open full Virtual Agarose Gel Studio modal"
+            >
+              <Maximize2 className="h-3 w-3" />
+              Studio
+            </button>
+            <button
+              type="button"
+              disabled={isEmptySeq}
               onClick={() => setRunTrigger((n) => n + 1)}
-              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonPrimary}`}
+              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonSecondary}`}
               title="Run electrophoretic migration animation"
             >
               <Play className="h-3 w-3" />
-              Run Gel
+              Run
             </button>
             <button
               type="button"
               disabled={isEmptySeq}
               onClick={handleExportSvg}
-              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonSecondary}`}
+              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonSecondary}`}
               title="Export publication vector SVG"
             >
               <Download className="h-3 w-3" />
@@ -450,7 +536,7 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
               type="button"
               disabled={isEmptySeq}
               onClick={handleExportPng}
-              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonSecondary}`}
+              className={`cg-press inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${p.buttonSecondary}`}
               title="Export high-DPI PNG snapshot"
             >
               <ImageIcon className="h-3 w-3" />
@@ -459,11 +545,11 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
           </div>
         </div>
 
-        {/* Agarose % Slider & Ladder Selector */}
-        <div className="grid grid-cols-2 gap-2">
+        {/* Agarose %, Run Time & Voltage Sliders */}
+        <div className="grid grid-cols-3 gap-2">
           <div>
-            <div className="mb-0.5 flex items-center justify-between text-[11px]">
-              <span className={p.textMuted}>Agarose %</span>
+            <div className="mb-0.5 flex items-center justify-between text-[10.5px]">
+              <span className={p.textMuted}>Gel</span>
               <span
                 className={`font-mono font-semibold tabular-nums ${
                   p.isDark ? "text-cyan-400" : "text-cyan-700"
@@ -480,10 +566,55 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
               step={0.1}
               value={agarosePercent}
               onChange={(e) => setAgarosePercent(Number(e.target.value))}
-              className="w-full accent-indigo-500"
+              className="w-full accent-indigo-500 cursor-pointer"
             />
           </div>
 
+          <div>
+            <div className="mb-0.5 flex items-center justify-between text-[10.5px]">
+              <span className={p.textMuted}>Time</span>
+              <span
+                className={`font-mono font-semibold tabular-nums ${
+                  p.isDark ? "text-indigo-300" : "text-indigo-700"
+                }`}
+              >
+                {runTimeMin}m
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Gel run time in minutes"
+              min={10}
+              max={180}
+              step={1}
+              value={runTimeMin}
+              onChange={(e) => setRunTimeMin(Number(e.target.value))}
+              className="w-full accent-indigo-500 cursor-pointer"
+            />
+          </div>
+
+          <div>
+            <div className="mb-0.5 flex items-center justify-between text-[10.5px]">
+              <span className={p.textMuted}>Volt</span>
+              <span className="font-mono font-semibold tabular-nums">
+                {voltageV}V
+              </span>
+            </div>
+            <input
+              type="range"
+              aria-label="Gel electrophoresis voltage"
+              min={50}
+              max={150}
+              step={5}
+              value={voltageV}
+              onChange={(e) => setVoltageV(Number(e.target.value))}
+              className="w-full accent-indigo-500 cursor-pointer"
+            />
+          </div>
+        </div>
+
+        {/* Ladder Selector & Gel Light/Dark Appearance Toggle */}
+        <div className="grid grid-cols-1 gap-2">
           <div>
             <label
               htmlFor="gel-dna-ladder"
@@ -565,34 +696,58 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
               })()}
             </div>
           </div>
-        </div>
 
-        {/* Dark mode fluorescent dye selector */}
-        {p.isDark && (
-          <div className="flex items-center justify-between">
-            <span className={`text-[11px] ${p.textMuted}`}>UV Stain</span>
-            <div className="flex gap-1">
-              {(
-                [
-                  ["sybr_safe", "SYBR Safe"],
-                  ["ethidium", "EtBr"],
-                  ["cyan_amber", "Cyan/Amber"],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setDyePreset(id)}
-                  className={`rounded px-2 py-0.5 text-[11px] font-medium ${
-                    dyePreset === id ? p.chipActive : p.chipInactive
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+          {/* Independent Gel Mode Toggle (UV Dark / Inverted Light) + UV Stain */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setGelThemeMode("dark")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                  gelThemeMode === "dark" ? p.chipActive : p.chipInactive
+                }`}
+                title="Glowing UV transilluminator mode"
+              >
+                <Moon className="h-3 w-3" />
+                UV Dark
+              </button>
+              <button
+                type="button"
+                onClick={() => setGelThemeMode("light")}
+                className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                  gelThemeMode === "light" ? p.chipActive : p.chipInactive
+                }`}
+                title="Inverted monochrome publication mode"
+              >
+                <Sun className="h-3 w-3" />
+                Light
+              </button>
             </div>
+
+            {gelThemeMode === "dark" && (
+              <div className="flex gap-1">
+                {(
+                  [
+                    ["sybr_safe", "SYBR"],
+                    ["ethidium", "EtBr"],
+                    ["cyan_amber", "Cyan"],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setDyePreset(id)}
+                    className={`rounded px-1.5 py-0.5 text-[10.5px] font-medium cursor-pointer ${
+                      dyePreset === id ? p.chipActive : p.chipInactive
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        )}
+        </div>
       </div>
 
       {/* Main Content */}
@@ -638,18 +793,14 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
                         }
                       : null
                   }
-                  theme={theme}
+                  theme={gelThemeMode}
                   dyePreset={dyePreset}
-                  showLadderLabels
-                  showDyeFront
+                  exposure={exposure}
+                  showLadderLabels={showLadderLabels}
+                  showDyeFront={showDyeFront}
                   runTrigger={runTrigger}
                   className="h-full w-full"
-                  onBandClick={(hit) => {
-                    setSelectedHit(hit);
-                    if (hit.fragment) {
-                      selectFragmentOnMap(hit.fragment);
-                    }
-                  }}
+                  onBandClick={handleBandSelect}
                   onBandHover={setHoveredHit}
                 />
                 {overlayPhotoUrl && overlayMode === "overlay" && (
@@ -908,42 +1059,73 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
             <div
               className={`rounded-lg border p-2.5 space-y-2 ${p.border} ${p.surface}`}
             >
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-1">
                 <span
                   className={`text-[11px] font-semibold uppercase tracking-wider ${p.textMuted}`}
                 >
                   Lanes ({lanes.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLanes(makeInitialLanes());
-                    setSelectedHit(null);
-                    setHoveredHit(null);
-                    setEnzymeInputError(null);
-                  }}
-                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] ${p.buttonGhost}`}
-                  title="Reset default digest lanes"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  Reset
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setAddSampleModalOpen(true)}
+                    className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] font-medium cursor-pointer ${p.buttonPrimary}`}
+                    title="Load plasmids, PCR products, or sequencing clones from Scratchpad, Folder Tree, or Disk"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Sample
+                  </button>
+                  {lanes.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleClearLanes}
+                      className={`rounded px-1.5 py-0.5 text-[11px] cursor-pointer ${p.buttonGhost}`}
+                      title="Clear all sample lanes"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLanes(makeInitialLanes());
+                      setSelectedHit(null);
+                      setHoveredHit(null);
+                      setEnzymeInputError(null);
+                    }}
+                    className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] cursor-pointer ${p.buttonGhost}`}
+                    title="Reset default digest lanes"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
 
               {/* Active Lanes List */}
-              <div className="flex flex-wrap gap-1">
-                {lanes.map((lane) => (
-                  <span
-                    key={lane.id}
-                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-mono ${p.border} ${p.surfaceElevated}`}
-                  >
-                    <span>{lane.label}</span>
-                    {lanes.length > 1 && (
+              {lanes.length > 0 ? (
+                <div className="flex flex-wrap gap-1">
+                  {lanes.map((lane) => (
+                    <span
+                      key={lane.id}
+                      title={
+                        lane.sourceConstruct
+                          ? `${lane.sourceConstruct.name} (${lane.sourceConstruct.sequence.length.toLocaleString()} bp)`
+                          : lane.label
+                      }
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-mono max-w-full ${
+                        lane.sourceConstruct
+                          ? p.isDark
+                            ? "border-cyan-500/35 bg-cyan-500/10 text-cyan-200"
+                            : "border-cyan-300 bg-cyan-50 text-cyan-900"
+                          : `${p.border} ${p.surfaceElevated}`
+                      }`}
+                    >
+                      <span className="truncate max-w-[180px]">{lane.label}</span>
                       <button
                         type="button"
                         aria-label={`Remove ${lane.label} lane`}
                         onClick={() => removeLane(lane.id)}
-                        className={`opacity-70 hover:opacity-100 ${
+                        className={`opacity-70 hover:opacity-100 cursor-pointer shrink-0 ${
                           p.isDark
                             ? "hover:text-rose-400"
                             : "hover:text-rose-700"
@@ -952,10 +1134,14 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
-                    )}
-                  </span>
-                ))}
-              </div>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className={`text-[11px] ${p.textMuted}`}>
+                  No sample lanes — click <strong>+ Sample</strong> or a preset below.
+                </p>
+              )}
 
               {/* Quick Add Presets */}
               <div className="flex flex-wrap items-center gap-1">
@@ -1033,6 +1219,103 @@ export const AgaroseGelPanel: React.FC<AgaroseGelPanelProps> = ({
           </>
         )}
       </div>
+
+      {simulation && (
+        <GelStudioModal
+          isOpen={studioOpen}
+          appTheme={theme}
+          construct={construct}
+          simulation={simulation}
+          fragmentsByLane={fragmentsByLane}
+          lanes={lanes}
+          agarosePercent={agarosePercent}
+          onAgarosePercentChange={setAgarosePercent}
+          runTimeMin={runTimeMin}
+          onRunTimeMinChange={setRunTimeMin}
+          voltageV={voltageV}
+          onVoltageVChange={setVoltageV}
+          gelThemeMode={gelThemeMode}
+          onGelThemeModeChange={setGelThemeMode}
+          dyePreset={dyePreset}
+          onDyePresetChange={setDyePreset}
+          exposure={exposure}
+          onExposureChange={setExposure}
+          showLadderLabels={showLadderLabels}
+          onShowLadderLabelsChange={setShowLadderLabels}
+          showDyeFront={showDyeFront}
+          onShowDyeFrontChange={setShowDyeFront}
+          ladderId={ladderId}
+          onLadderIdChange={setLadderId}
+          customLadders={customLadders}
+          onAddCustomLadder={() => {
+            setEditingLadder(null);
+            setCustomLadderModalOpen(true);
+          }}
+          onEditCustomLadder={(ladder) => {
+            setEditingLadder(ladder);
+            setCustomLadderModalOpen(true);
+          }}
+          onDeleteCustomLadder={(idToDelete) => {
+            setLadderId(DEFAULT_LADDER_ID);
+            deleteCustomLadder(idToDelete);
+          }}
+          activeEnzymes={activeEnzymes}
+          quickPresets={QUICK_DIGEST_PRESETS}
+          onAddDigestLane={addDigestLane}
+          onAddUncutLane={addUncutLane}
+          onOpenAddSampleModal={() => setAddSampleModalOpen(true)}
+          onRemoveLane={removeLane}
+          onClearLanes={handleClearLanes}
+          onResetLanes={() => {
+            setLanes(makeInitialLanes());
+            setSelectedHit(null);
+            setHoveredHit(null);
+            setEnzymeInputError(null);
+          }}
+          customEnzymeInput={customEnzymeInput}
+          onCustomEnzymeInputChange={(val) => {
+            setCustomEnzymeInput(val);
+            if (enzymeInputError) setEnzymeInputError(null);
+          }}
+          enzymeInputError={enzymeInputError}
+          onSubmitCustomLane={handleAddCustomLane}
+          selectedHit={selectedHit}
+          hoveredHit={hoveredHit}
+          onBandClick={handleBandSelect}
+          onBandHover={setHoveredHit}
+          onSelectFragmentOnMap={selectFragmentOnMap}
+          isSingleCutCircular={isSingleCutCircular}
+          runTrigger={runTrigger}
+          onTriggerRun={() => setRunTrigger((n) => n + 1)}
+          onExportSvg={handleExportSvg}
+          onExportPngFromHandle={exportPngFromHandle}
+          overlayPhotoUrl={overlayPhotoUrl}
+          overlayPhotoName={overlayPhotoName}
+          overlayOpacity={overlayOpacity}
+          onOverlayOpacityChange={setOverlayOpacity}
+          overlayOffsetY={overlayOffsetY}
+          onOverlayOffsetYChange={setOverlayOffsetY}
+          overlayScale={overlayScale}
+          onOverlayScaleChange={setOverlayScale}
+          overlayMode={overlayMode}
+          onOverlayModeChange={setOverlayMode}
+          onUploadPhotoClick={() => photoInputRef.current?.click()}
+          onClearPhoto={handleClearPhoto}
+          onResetOverlay={() => {
+            setOverlayOpacity(55);
+            setOverlayOffsetY(0);
+            setOverlayScale(100);
+          }}
+          onClose={() => setStudioOpen(false)}
+        />
+      )}
+
+      <AddGelSampleModal
+        isOpen={addSampleModalOpen}
+        isDark={p.isDark}
+        onClose={() => setAddSampleModalOpen(false)}
+        onAddSamples={handleAddSampleLanes}
+      />
 
       <CustomLadderModal
         isOpen={customLadderModalOpen}
