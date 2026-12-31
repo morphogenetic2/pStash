@@ -89,7 +89,7 @@ const NON_TEXT_INPUT_TYPES = new Set([
  * disabled/readOnly inputs) return false so Ctrl+Z / Ctrl+Y always work reliably.
  */
 function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+  if (!(target instanceof HTMLElement) || !target.isConnected) return false;
   if (target.isContentEditable) return true;
   if (target instanceof HTMLTextAreaElement) {
     return !target.disabled && !target.readOnly;
@@ -673,7 +673,9 @@ export function App() {
               void invoke<string | null>("vault_pick_folder")
                 .then(async (folder) => {
                   if (folder) {
-                    await useWorkbenchStore.getState().openVaultFolder(folder, invoke);
+                    await useWorkbenchStore
+                      .getState()
+                      .openVaultFolder(folder, invoke, { lazy: true });
                   }
                 })
                 .catch((err) => {
@@ -685,7 +687,7 @@ export function App() {
                 });
               break;
             case "file.save":
-              void useWorkbenchStore.getState().saveConstructToVault(undefined, invoke);
+              void useWorkbenchStore.getState().saveActiveConstruct();
               break;
             case "file.migrate":
               store.setMigrationWizardOpen(true);
@@ -978,33 +980,6 @@ export function App() {
         }
       }
 
-      // Cmd+Z / Cmd+Shift+Z / Ctrl+Y -> Undo / Redo (when not typing in a writable text field)
-      if (!e.defaultPrevented && mod && !e.altKey && !isEditableElement(e.target)) {
-        const lowerKey = e.key.toLowerCase();
-        const isAsciiLetter = /^[a-z]$/.test(lowerKey);
-        const isUndoKey = lowerKey === "z" || (!isAsciiLetter && e.code === "KeyZ");
-        const isRedoYKey =
-          e.ctrlKey &&
-          !e.metaKey &&
-          !e.shiftKey &&
-          (lowerKey === "y" || (!isAsciiLetter && e.code === "KeyY"));
-
-        if (isUndoKey) {
-          e.preventDefault();
-          if (e.shiftKey) {
-            store.redo();
-          } else {
-            store.undo();
-          }
-          return;
-        }
-        if (isRedoYKey) {
-          e.preventDefault();
-          store.redo();
-          return;
-        }
-      }
-
       // Escape -> Close Find Bar or clear selection
       if (e.key === "Escape") {
         const isSelect =
@@ -1017,6 +992,61 @@ export function App() {
       }
     };
 
+    // Capture-phase Undo / Redo (Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Ctrl+Y) so child controls,
+    // disabled buttons, or unmounted inspector buttons never swallow workbench undo.
+    const onUndoRedoCapture = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.altKey) return;
+      const lowerKey = e.key.toLowerCase();
+      const isAsciiLetter = /^[a-z]$/.test(lowerKey);
+      const isUndoKey = lowerKey === "z" || (!isAsciiLetter && e.code === "KeyZ");
+      const isRedoYKey =
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        (lowerKey === "y" || (!isAsciiLetter && e.code === "KeyY"));
+      if (!isUndoKey && !isRedoYKey) return;
+
+      // Let inline staged sequence edit cancel itself on Ctrl+Z
+      if (document.querySelector('[data-inline-staged-edit="true"]')) return;
+
+      const store = useWorkbenchStore.getState();
+      const anyModalOpen =
+        store.commandPaletteOpen ||
+        store.settingsOpen ||
+        store.migrationWizardOpen ||
+        store.wizardState.isOpen ||
+        store.newConstructOpen ||
+        store.quickStartOpen ||
+        store.shortcutsOpen ||
+        store.scientificValidationOpen ||
+        store.guideOpen ||
+        store.limsOpen ||
+        Boolean(store.activeProposalId) ||
+        store.wave1ToolsOpen ||
+        store.wave2StudioOpen ||
+        store.campaignBoardOpen ||
+        store.orderPlannerOpen ||
+        store.collabModalOpen ||
+        Boolean(store.saveToFolderConstructId) ||
+        Boolean(document.querySelector('[aria-modal="true"]'));
+      if (anyModalOpen) return;
+
+      // Preserve native text undo only when focus is inside a connected, writable text field
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+
+      e.preventDefault();
+      e.stopPropagation();
+      if (isRedoYKey || e.shiftKey) {
+        store.redo();
+      } else {
+        store.undo();
+      }
+    };
+
+    window.addEventListener("keydown", onUndoRedoCapture, true);
     window.addEventListener("keydown", onKeyDown);
     const onPaste = (e: ClipboardEvent) => {
       const store = useWorkbenchStore.getState();
@@ -1053,6 +1083,7 @@ export function App() {
     };
     window.addEventListener("paste", onPaste);
     return () => {
+      window.removeEventListener("keydown", onUndoRedoCapture, true);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("paste", onPaste);
     };
@@ -1349,13 +1380,18 @@ export function App() {
                 if (!invoke) return;
                 void invoke<string | null>("vault_pick_folder").then((folder) => {
                   if (folder) {
-                    void openVaultFolder(folder, invoke);
+                    void openVaultFolder(folder, invoke, { lazy: true });
                   }
                 });
               }
             : undefined
         }
         onSaveConstructToDisk={(id) => {
+          const store = useWorkbenchStore.getState();
+          if (store.diskVaultMode) {
+            void store.saveConstructToDiskVault(id);
+            return;
+          }
           const invoke = getTauriInvoke();
           void saveConstructToVault(id, invoke);
         }}

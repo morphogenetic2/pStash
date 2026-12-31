@@ -269,6 +269,7 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
     <div
       ref={barRef}
       role="toolbar"
+      data-inline-staged-edit="true"
       aria-label={
         isDelete
           ? "Confirm inline base deletion"

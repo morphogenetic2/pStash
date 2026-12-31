@@ -842,36 +842,30 @@ export function createTauriDiskVaultAdapter(
       }
     },
     mkdir: async (relDirPath: string) => {
-      // Create a temporary placeholder or invoke vault_mkdir if exposed
       const cleanRel = normalizeVaultRelPath(relDirPath);
       if (!cleanRel) return;
-      try {
-        await invoke("vault_mkdir", { path: toAbsolute(cleanRel) });
-      } catch {
-        // Fallback: create folder implicitly by writing & removing a tiny marker
-        const marker = toAbsolute(`${cleanRel}/.pstash_dir_init`);
-        await invoke("vault_write_file", { path: marker, text: "" });
-        await invoke("vault_delete_file", { path: marker });
-      }
+      await invoke("vault_mkdir", { path: toAbsolute(cleanRel) });
     },
-    deleteEntry: async (relPath: string) => {
-      await invoke("vault_delete_file", { path: toAbsolute(relPath) });
-    },
-    renameEntry: async (oldRelPath: string, newRelPath: string, kind: "file" | "directory") => {
-      if (kind === "directory") {
-        throw new Error("Renaming folders in Tauri desktop requires vault_rename support.");
-      }
-      const res = await invoke<{ bytesBase64?: string; bytes_base64?: string; text?: string }>(
-        "vault_read_file",
-        { path: toAbsolute(oldRelPath) },
-      );
-      const b64 = res.bytesBase64 ?? res.bytes_base64;
-      if (b64) {
-        await invoke("vault_write_file", { path: toAbsolute(newRelPath), bytesBase64: b64 });
+    deleteEntry: async (relPath: string, recursive = false) => {
+      const absPath = toAbsolute(relPath);
+      if (recursive) {
+        await invoke("vault_delete_dir", { path: absPath, recursive: true });
       } else {
-        await invoke("vault_write_file", { path: toAbsolute(newRelPath), text: res.text ?? "" });
+        await invoke("vault_delete_file", { path: absPath });
       }
-      await invoke("vault_delete_file", { path: toAbsolute(oldRelPath) });
+    },
+    renameEntry: async (
+      oldRelPath: string,
+      newRelPath: string,
+      _kind: "file" | "directory",
+    ) => {
+      const normOld = normalizeVaultRelPath(oldRelPath);
+      const normNew = normalizeVaultRelPath(newRelPath);
+      if (!normOld || !normNew || normOld === normNew) return;
+      await invoke("vault_rename", {
+        oldPath: toAbsolute(normOld),
+        newPath: toAbsolute(normNew),
+      });
     },
   };
 }

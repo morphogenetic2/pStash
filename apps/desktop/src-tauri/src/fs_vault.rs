@@ -351,6 +351,9 @@ fn resolve_entry_extension(name: &str, path: &Path, is_dir: bool) -> Option<Stri
         return None;
     }
     let lower = name.to_lowercase();
+    if lower.ends_with(".pstash-bench.json") {
+        return Some("pstash-bench.json".to_string());
+    }
     if lower.ends_with(".pstash.json") {
         return Some("pstash.json".to_string());
     }
@@ -743,6 +746,255 @@ pub async fn vault_delete_file(
         .map_err(|e| format!("Vault delete task failed: {}", e))?
 }
 
+pub fn vault_mkdir_scoped(scope: &ApprovedVaultScope, path: String) -> Result<(), String> {
+    let raw_target = expand_tilde(&path);
+    let canonical_root = scope
+        .get_root()
+        .map(|r| canonicalize_with_ancestor(&r))
+        .ok_or_else(|| {
+            "No approved vault folder selected. Pick a vault folder first.".to_string()
+        })?;
+    if let Ok(raw_meta) = fs::symlink_metadata(&raw_target) {
+        if raw_meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to create directory through symbolic link: {}",
+                raw_target.display()
+            ));
+        }
+    }
+    let target = scope.validate_path(&raw_target)?;
+    if target == canonical_root {
+        return Ok(());
+    }
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "Refusing to use symbolic link as directory: {}",
+                    target.display()
+                ));
+            }
+            if meta.is_dir() {
+                return Ok(());
+            }
+            return Err(format!(
+                "Cannot create folder; a file already exists at {}",
+                target.display()
+            ));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Failed to stat {}: {}", target.display(), e)),
+    }
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("Failed to create folder {}: {}", target.display(), e))?;
+    let canon_created = fs::canonicalize(&target)
+        .map_err(|e| format!("Failed to canonicalize created folder {}: {}", target.display(), e))?;
+    if !canon_created.starts_with(&canonical_root) {
+        return Err(format!(
+            "Access denied: created folder \"{}\" escapes approved vault \"{}\".",
+            canon_created.display(),
+            canonical_root.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Creates a directory (and any missing parents) inside the approved vault off the UI thread.
+#[tauri::command]
+pub async fn vault_mkdir(
+    scope: State<'_, ApprovedVaultScope>,
+    path: String,
+) -> Result<(), String> {
+    let scope_clone = scope.inner().clone();
+    tokio::task::spawn_blocking(move || vault_mkdir_scoped(&scope_clone, path))
+        .await
+        .map_err(|e| format!("Vault mkdir task failed: {}", e))?
+}
+
+pub fn vault_rename_scoped(
+    scope: &ApprovedVaultScope,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    let raw_old = expand_tilde(&old_path);
+    let raw_new = expand_tilde(&new_path);
+    let canonical_root = scope
+        .get_root()
+        .map(|r| canonicalize_with_ancestor(&r))
+        .ok_or_else(|| {
+            "No approved vault folder selected. Pick a vault folder first.".to_string()
+        })?;
+
+    if let Ok(m) = fs::symlink_metadata(&raw_old) {
+        if m.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to rename symbolic link: {}",
+                raw_old.display()
+            ));
+        }
+    }
+    if let Ok(m) = fs::symlink_metadata(&raw_new) {
+        if m.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to rename onto symbolic link: {}",
+                raw_new.display()
+            ));
+        }
+    }
+
+    let old_target = scope.validate_path(&raw_old)?;
+    let new_target = scope.validate_path(&raw_new)?;
+
+    if old_target == canonical_root || new_target == canonical_root {
+        return Err("Refusing to rename or overwrite the approved vault root directory.".to_string());
+    }
+
+    let old_meta = fs::symlink_metadata(&old_target)
+        .map_err(|e| format!("Source entry not found ({}): {}", old_target.display(), e))?;
+    if old_meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to rename symbolic link: {}",
+            old_target.display()
+        ));
+    }
+
+    if old_target == new_target {
+        if let Some(new_name) = raw_new.file_name() {
+            if old_target.file_name() != Some(new_name) {
+                let cased_target = old_target.with_file_name(new_name);
+                return fs::rename(&old_target, &cased_target).map_err(|e| {
+                    format!(
+                        "Failed to rename {} -> {}: {}",
+                        old_target.display(),
+                        cased_target.display(),
+                        e
+                    )
+                });
+            }
+        }
+        return Ok(());
+    }
+
+    if old_meta.is_dir() && new_target.starts_with(&old_target) {
+        return Err("Cannot move a folder inside itself.".to_string());
+    }
+
+    let is_case_only_rename = old_target
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&new_target.to_string_lossy());
+    if !is_case_only_rename && fs::symlink_metadata(&new_target).is_ok() {
+        return Err(format!(
+            "Destination already exists: {}",
+            new_target.display()
+        ));
+    }
+
+    if let Some(parent) = new_target.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create destination parent {}: {}", parent.display(), e))?;
+        }
+        if parent.exists() {
+            let canon_parent = fs::canonicalize(parent)
+                .map_err(|e| format!("Failed to verify destination parent {}: {}", parent.display(), e))?;
+            if !canon_parent.starts_with(&canonical_root) {
+                return Err(format!(
+                    "Access denied: destination parent \"{}\" escapes approved vault \"{}\".",
+                    canon_parent.display(),
+                    canonical_root.display()
+                ));
+            }
+        }
+    }
+
+    fs::rename(&old_target, &new_target).map_err(|e| {
+        format!(
+            "Failed to rename {} -> {}: {}",
+            old_target.display(),
+            new_target.display(),
+            e
+        )
+    })
+}
+
+/// Atomically renames or moves a file or folder inside the approved vault off the UI thread.
+#[tauri::command]
+pub async fn vault_rename(
+    scope: State<'_, ApprovedVaultScope>,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    let scope_clone = scope.inner().clone();
+    tokio::task::spawn_blocking(move || vault_rename_scoped(&scope_clone, old_path, new_path))
+        .await
+        .map_err(|e| format!("Vault rename task failed: {}", e))?
+}
+
+pub fn vault_delete_dir_scoped(
+    scope: &ApprovedVaultScope,
+    path: String,
+    recursive: bool,
+) -> Result<(), String> {
+    let raw_target = expand_tilde(&path);
+    let canonical_root = scope
+        .get_root()
+        .map(|r| canonicalize_with_ancestor(&r))
+        .ok_or_else(|| {
+            "No approved vault folder selected. Pick a vault folder first.".to_string()
+        })?;
+    if let Ok(raw_meta) = fs::symlink_metadata(&raw_target) {
+        if raw_meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refusing to delete symbolic link via directory delete: {}",
+                raw_target.display()
+            ));
+        }
+    }
+    let target = scope.validate_path(&raw_target)?;
+    if target == canonical_root {
+        return Err("Refusing to delete the approved vault root directory.".to_string());
+    }
+    let meta = match fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("Failed to stat {}: {}", target.display(), e)),
+    };
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "Refusing to delete symbolic link via directory delete: {}",
+            target.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "Target is not a directory: {}",
+            target.display()
+        ));
+    }
+    if recursive {
+        fs::remove_dir_all(&target)
+            .map_err(|e| format!("Failed to delete folder {}: {}", target.display(), e))
+    } else {
+        fs::remove_dir(&target)
+            .map_err(|e| format!("Failed to delete empty folder {}: {}", target.display(), e))
+    }
+}
+
+/// Deletes a folder inside the user's approved vault off the UI thread.
+#[tauri::command]
+pub async fn vault_delete_dir(
+    scope: State<'_, ApprovedVaultScope>,
+    path: String,
+    recursive: Option<bool>,
+) -> Result<(), String> {
+    let scope_clone = scope.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        vault_delete_dir_scoped(&scope_clone, path, recursive.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("Vault delete_dir task failed: {}", e))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1093,5 +1345,90 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&parent_dir);
+    }
+
+    #[test]
+    fn mkdir_rename_and_delete_dir_roundtrip_and_guards() {
+        let tmp_dir = unique_tmp_dir("folder_ops");
+        let scope = ApprovedVaultScope::with_root(tmp_dir.clone());
+
+        // 1. vault_mkdir_scoped creates nested project folders and rejects escapes
+        let nested = tmp_dir.join("Projects").join("Gibson_2026");
+        vault_mkdir_scoped(&scope, nested.to_string_lossy().into_owned())
+            .expect("create nested dir");
+        assert!(nested.is_dir());
+
+        let outside = tmp_dir.parent().unwrap().join("escape_dir");
+        assert!(vault_mkdir_scoped(&scope, outside.to_string_lossy().into_owned()).is_err());
+
+        // 2. Write a plasmid & bench file inside, then rename file and rename folder
+        let orig_file = nested.join("pET28a.dna");
+        let bench_file = nested.join("cloning.pstash-bench.json");
+        vault_write_file_scoped(
+            &scope,
+            orig_file.to_string_lossy().into_owned(),
+            None,
+            Some("DNA_BYTES".to_string()),
+        )
+        .expect("write plasmid");
+        vault_write_file_scoped(
+            &scope,
+            bench_file.to_string_lossy().into_owned(),
+            None,
+            Some("{}".to_string()),
+        )
+        .expect("write bench");
+
+        let entries =
+            vault_read_dir_scoped(&scope, tmp_dir.to_string_lossy().into_owned(), Some(true))
+                .expect("scan vault");
+        assert!(entries.iter().any(|e| e.name == "cloning.pstash-bench.json"
+            && e.extension.as_deref() == Some("pstash-bench.json")));
+
+        let renamed_file = nested.join("pET28a_v2.dna");
+        vault_rename_scoped(
+            &scope,
+            orig_file.to_string_lossy().into_owned(),
+            renamed_file.to_string_lossy().into_owned(),
+        )
+        .expect("rename file");
+        assert!(!orig_file.exists() && renamed_file.is_file());
+
+        // Refuse moving a folder inside itself
+        let self_child = nested.join("self_nest");
+        assert!(vault_rename_scoped(
+            &scope,
+            nested.to_string_lossy().into_owned(),
+            self_child.to_string_lossy().into_owned(),
+        )
+        .is_err());
+
+        // Rename folder cleanly
+        let renamed_dir = tmp_dir.join("Projects").join("Gibson_Final");
+        vault_rename_scoped(
+            &scope,
+            nested.to_string_lossy().into_owned(),
+            renamed_dir.to_string_lossy().into_owned(),
+        )
+        .expect("rename folder");
+        assert!(!nested.exists());
+        assert!(renamed_dir.join("pET28a_v2.dna").is_file());
+
+        // Refuse renaming or deleting vault root
+        assert!(vault_rename_scoped(
+            &scope,
+            tmp_dir.to_string_lossy().into_owned(),
+            tmp_dir.join("moved_root").to_string_lossy().into_owned(),
+        )
+        .is_err());
+        assert!(vault_delete_dir_scoped(&scope, tmp_dir.to_string_lossy().into_owned(), true).is_err());
+
+        // 3. Non-recursive delete fails on non-empty dir; recursive delete succeeds
+        assert!(vault_delete_dir_scoped(&scope, renamed_dir.to_string_lossy().into_owned(), false).is_err());
+        vault_delete_dir_scoped(&scope, renamed_dir.to_string_lossy().into_owned(), true)
+            .expect("recursive delete folder");
+        assert!(!renamed_dir.exists());
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

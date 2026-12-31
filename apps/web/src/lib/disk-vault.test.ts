@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
+import type { TauriInvokeFn } from "../components/common/platform";
 import {
   buildDiskSavePath,
   buildVaultTreeFromFlatEntries,
   collectFolderRelPaths,
   computeDuplicateRelPath,
   countConstructFilesInTree,
+  createTauriDiskVaultAdapter,
   filterDiskVaultTree,
   inferDiskVaultFormat,
   isSupportedDiskVaultFile,
@@ -121,6 +123,60 @@ describe("disk-vault helpers", () => {
       "Project_A",
       "Project_A/Gibson",
       "Vectors",
+    ]);
+  });
+
+  it("routes Tauri DiskVaultAdapter mkdir, renameEntry (file & folder), and deleteEntry (file & folder) to scoped Rust commands", async () => {
+    const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+    const mockInvoke: TauriInvokeFn = async <T,>(
+      cmd: string,
+      args?: Record<string, unknown>,
+    ): Promise<T> => {
+      calls.push({ cmd, args });
+      if (cmd === "vault_read_dir") {
+        return [
+          { relativePath: "Gibson", isDir: true },
+          { relativePath: "Gibson/pET28a.dna", isDir: false },
+        ] as unknown as T;
+      }
+      return undefined as unknown as T;
+    };
+
+    const adapter = createTauriDiskVaultAdapter("C:/LabVault", mockInvoke);
+    const tree = await adapter.scanTree();
+    expect(tree).toHaveLength(1);
+    expect(tree[0].name).toBe("Gibson");
+
+    await adapter.mkdir("Gibson/Round2");
+    await adapter.renameEntry("Gibson/pET28a.dna", "Gibson/pET28a_v2.dna", "file");
+    await adapter.renameEntry("Gibson", "Gibson_Archive", "directory");
+    await adapter.deleteEntry("Gibson_Archive/pET28a_v2.dna", false);
+    await adapter.deleteEntry("Gibson_Archive", true);
+
+    expect(calls.slice(1)).toEqual([
+      { cmd: "vault_mkdir", args: { path: "C:/LabVault/Gibson/Round2" } },
+      {
+        cmd: "vault_rename",
+        args: {
+          oldPath: "C:/LabVault/Gibson/pET28a.dna",
+          newPath: "C:/LabVault/Gibson/pET28a_v2.dna",
+        },
+      },
+      {
+        cmd: "vault_rename",
+        args: {
+          oldPath: "C:/LabVault/Gibson",
+          newPath: "C:/LabVault/Gibson_Archive",
+        },
+      },
+      {
+        cmd: "vault_delete_file",
+        args: { path: "C:/LabVault/Gibson_Archive/pET28a_v2.dna" },
+      },
+      {
+        cmd: "vault_delete_dir",
+        args: { path: "C:/LabVault/Gibson_Archive", recursive: true },
+      },
     ]);
   });
 });

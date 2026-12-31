@@ -93,6 +93,7 @@ import {
   type DiskSaveFormat,
   type DiskVaultEntry,
   buildDiskSavePath,
+  buildVaultTreeFromFlatEntries,
   collectFileRelPaths,
   computeDuplicateRelPath,
   countConstructFilesInTree,
@@ -1820,7 +1821,11 @@ export interface WorkbenchState {
   exportConstruct: (construct: Construct, format: ExportFileFormat) => void;
   exportWorkspaceJson: () => void;
   setVaultFolderPath: (path: string | null) => void;
-  openVaultFolder: (folderPath: string, invoke: TauriInvokeFn) => Promise<number>;
+  openVaultFolder: (
+    folderPath: string,
+    invoke: TauriInvokeFn,
+    options?: { lazy?: boolean },
+  ) => Promise<number>;
   connectBrowserVaultFolder: (
     existingHandle?: BrowserDirectoryHandleLike,
   ) => Promise<boolean>;
@@ -4527,7 +4532,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ vaultFolderPath: path });
   },
 
-  openVaultFolder: async (folderPath, invoke) => {
+  openVaultFolder: async (folderPath, invoke, options) => {
+    const lazy = Boolean(options?.lazy);
     saveSessionVaultFolderPath(folderPath);
     activeVaultInvoke = invoke;
     const tauriAdapter = createTauriDiskVaultAdapter(folderPath, invoke);
@@ -4539,8 +4545,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       diskVaultLoading: true,
     });
     try {
-      const tree = await tauriAdapter.scanTree();
-      set({ diskVaultTree: tree, diskVaultLoading: false });
       const entries = await invoke<
         Array<{
           name: string;
@@ -4553,52 +4557,67 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }>
       >("vault_read_dir", { rootPath: folderPath, recursive: true });
 
-      const candidates = entries.filter(
-        (e) =>
-          !e.isDir &&
-          e.sizeBytes <= 12 * 1024 * 1024 &&
-          isSupportedVaultConstructPath(e.relativePath || e.name),
+      const cleanRoot = folderPath.replace(/[/\\]+$/, "");
+      const tree = buildVaultTreeFromFlatEntries(
+        (entries ?? []).map((e) => ({
+          relPath:
+            e.relativePath ||
+            (e.path
+              ? e.path.slice(cleanRoot.length).replace(/^[/\\]+/, "")
+              : e.name),
+          isDir: Boolean(e.isDir),
+        })),
       );
+      set({ diskVaultTree: tree, diskVaultLoading: false });
 
       const loaded: Construct[] = [];
-      const nextDiskSources: Record<string, VaultDiskSource> = {};
-      const reservedIds = new Set(get().constructs.map((c) => c.id));
+      if (!lazy) {
+        const candidates = entries.filter(
+          (e) =>
+            !e.isDir &&
+            e.sizeBytes <= 12 * 1024 * 1024 &&
+            isSupportedVaultConstructPath(e.relativePath || e.name),
+        );
 
-      for (const entry of candidates) {
-        try {
-          const payload = await invoke<{
-            path: string;
-            name: string;
-            bytesBase64: string;
-          }>("vault_read_file", { path: entry.path });
-          const bytes = base64ToBytes(payload.bytesBase64);
-          const records = parseMultipleConstructs(bytes, entry.name);
-          const diskFormat = mapDiskPathToExportFormat(entry.path);
-          records.forEach((rawRec, recordIndex) => {
-            const clean = sanitizeConstruct(rawRec);
-            if (!clean) return;
-            clean.id = allocateUniqueId(clean.id, reservedIds);
-            loaded.push(clean);
-            nextDiskSources[clean.id] = {
-              path: entry.path,
-              format: diskFormat,
-              recordIndex,
-              recordName: clean.name,
-            };
-          });
-        } catch {
-          // Skip unparseable individual vault file cleanly
+        const nextDiskSources: Record<string, VaultDiskSource> = {};
+        const reservedIds = new Set(get().constructs.map((c) => c.id));
+
+        for (const entry of candidates) {
+          try {
+            const payload = await invoke<{
+              path: string;
+              name: string;
+              bytesBase64: string;
+            }>("vault_read_file", { path: entry.path });
+            const bytes = base64ToBytes(payload.bytesBase64);
+            const records = parseMultipleConstructs(bytes, entry.name);
+            const diskFormat = mapDiskPathToExportFormat(entry.path);
+            records.forEach((rawRec, recordIndex) => {
+              const clean = sanitizeConstruct(rawRec);
+              if (!clean) return;
+              clean.id = allocateUniqueId(clean.id, reservedIds);
+              loaded.push(clean);
+              nextDiskSources[clean.id] = {
+                path: entry.path,
+                format: diskFormat,
+                recordIndex,
+                recordName: clean.name,
+              };
+            });
+          } catch {
+            // Skip unparseable individual vault file cleanly
+          }
         }
-      }
 
-      if (loaded.length > 0) {
-        get().addConstructsBatch(loaded);
-        set((state) => ({
-          diskSourcesByConstructId: {
-            ...state.diskSourcesByConstructId,
-            ...nextDiskSources,
-          },
-        }));
+        if (loaded.length > 0) {
+          get().addConstructsBatch(loaded);
+          set((state) => ({
+            diskSourcesByConstructId: {
+              ...state.diskSourcesByConstructId,
+              ...nextDiskSources,
+            },
+          }));
+        }
       }
 
       const noteCandidates = entries.filter(
@@ -4674,6 +4693,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         schedulePersistDocs(get, set);
       }
 
+      const treeFileCount = countConstructFilesInTree(tree);
+      if (lazy) {
+        get().addToast({
+          kind: "success",
+          title: `Opened folder "${tauriAdapter.rootName}"`,
+          description: `${treeFileCount} plasmid file${treeFileCount === 1 ? "" : "s"} found${
+            loadedNotes.length > 0
+              ? ` · ${loadedNotes.length} note${loadedNotes.length === 1 ? "" : "s"}`
+              : ""
+          } · Edits stay in memory until you press Save (Ctrl+S)`,
+        });
+        return treeFileCount;
+      }
+
       get().addToast({
         kind: loaded.length > 0 || loadedNotes.length > 0 ? "success" : "info",
         title:
@@ -4688,6 +4721,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       return loaded.length;
     } catch (err) {
+      set({ diskVaultLoading: false });
       get().addToast({
         kind: "error",
         title: "Failed opening vault folder",
@@ -4780,10 +4814,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     // If this exact file is already open in the workbench, focus its tab immediately
+    // (matches both relative paths and legacy absolute Tauri paths under the same root)
     const state = get();
+    const normRel = normalizeVaultRelPath(relPath);
+    const normRoot = adapter.rootPath.replace(/\\/g, "/").replace(/\/+$/, "");
     const existingEntry = Object.entries(state.diskSourcesByConstructId).find(
-      ([cid, src]) =>
-        src.path === relPath && state.constructs.some((c) => c.id === cid),
+      ([cid, src]) => {
+        if (!state.constructs.some((c) => c.id === cid)) return false;
+        const normSrc = src.path.replace(/\\/g, "/");
+        if (normalizeVaultRelPath(normSrc) === normRel) return true;
+        if (
+          normRoot &&
+          normSrc.startsWith(`${normRoot}/`) &&
+          normalizeVaultRelPath(normSrc.slice(normRoot.length + 1)) === normRel
+        ) {
+          return true;
+        }
+        return false;
+      },
     );
     if (existingEntry) {
       state.selectConstruct(existingEntry[0]);

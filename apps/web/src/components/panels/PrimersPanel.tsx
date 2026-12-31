@@ -897,6 +897,9 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
     };
     onAddPrimer(attached);
     onSelectRange(hit.start, hit.end);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
   };
 
   const handleDesignForSelection = () => {
@@ -997,6 +1000,9 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
     setPairRevId(rev.id);
     setDesignedPairs(null);
     onSelectRange(fwd.start, rev.end);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
   };
 
   const openManualAdd = () => {

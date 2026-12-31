@@ -222,4 +222,74 @@ describe("Persistence Safety Pass", () => {
     expect(dirtyEvt.preventDefault).toHaveBeenCalledTimes(1);
     expect(dirtyEvt.returnValue).toBe("");
   });
+
+  it("opens Tauri vault folders lazily without eager plasmid parsing and deduplicates relative/absolute paths", async () => {
+    const readFileCalls: string[] = [];
+    const fastaBytes = new TextEncoder().encode(">pLazy\nATGGTGAGCAAGGGCGAGGAGCTG\n");
+    const fastaB64 = Buffer.from(fastaBytes).toString("base64");
+
+    const mockInvoke = async <T,>(
+      cmd: string,
+      args?: Record<string, unknown>,
+    ): Promise<T> => {
+      if (cmd === "vault_read_dir") {
+        return [
+          {
+            name: "Gibson",
+            path: "C:/LabVault/Gibson",
+            relativePath: "Gibson",
+            isDir: true,
+            sizeBytes: 0,
+            modifiedMs: 0,
+          },
+          {
+            name: "pLazy.fasta",
+            path: "C:/LabVault/Gibson/pLazy.fasta",
+            relativePath: "Gibson/pLazy.fasta",
+            isDir: false,
+            sizeBytes: fastaBytes.length,
+            modifiedMs: 0,
+          },
+        ] as unknown as T;
+      }
+      if (cmd === "vault_read_file") {
+        const p = String(args?.path ?? "");
+        readFileCalls.push(p);
+        return {
+          path: p,
+          name: "pLazy.fasta",
+          bytesBase64: fastaB64,
+        } as unknown as T;
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    };
+
+    const initialCount = useWorkbenchStore.getState().constructs.length;
+    const found = await useWorkbenchStore
+      .getState()
+      .openVaultFolder("C:/LabVault", mockInvoke, { lazy: true });
+
+    // Lazy open populates Folder Tree without eagerly reading plasmid files into RAM
+    expect(found).toBe(1);
+    expect(readFileCalls).toEqual([]);
+    expect(useWorkbenchStore.getState().constructs).toHaveLength(initialCount);
+    expect(useWorkbenchStore.getState().diskVaultMode).toBe("tauri");
+    expect(useWorkbenchStore.getState().diskVaultTree).toHaveLength(1);
+
+    // Clicking a file in the Folder Tree loads it lazily once
+    const opened = await useWorkbenchStore
+      .getState()
+      .openDiskVaultFile("Gibson/pLazy.fasta");
+    expect(opened).toBe(true);
+    expect(readFileCalls).toEqual(["C:/LabVault/Gibson/pLazy.fasta"]);
+    expect(useWorkbenchStore.getState().constructs).toHaveLength(initialCount + 1);
+
+    // Re-opening the same file focuses the existing tab without re-reading disk
+    const reopened = await useWorkbenchStore
+      .getState()
+      .openDiskVaultFile("Gibson/pLazy.fasta");
+    expect(reopened).toBe(true);
+    expect(readFileCalls).toHaveLength(1);
+    expect(useWorkbenchStore.getState().constructs).toHaveLength(initialCount + 1);
+  });
 });
