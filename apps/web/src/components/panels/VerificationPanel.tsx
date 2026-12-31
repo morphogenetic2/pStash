@@ -9,6 +9,7 @@ import {
   FileUp,
   GitMerge,
   Link2,
+  Maximize2,
   Play,
   RotateCcw,
   ShieldAlert,
@@ -22,6 +23,11 @@ import {
   extractDroppedSequenceFiles,
   hasInternalSequenceDrag,
 } from "../../lib/internal-dnd";
+import {
+  ab1TraceToAlignmentSample,
+  parseFilesToAlignmentSamples,
+} from "../../lib/alignment-samples";
+import { AlignmentStudioModal } from "./AlignmentStudioModal";
 import {
   alignPairwise,
   classifyVariants,
@@ -41,6 +47,8 @@ import {
   type Construct,
   type MixedPeakSummary,
   type NanoporeReadInput,
+  type ReferenceAlignmentResult,
+  type ReferenceAlignmentSampleInput,
   type SangerVerificationReport,
   type VerificationReport,
   type WholePlasmidVerificationReport,
@@ -451,6 +459,10 @@ export const VerificationPanel: React.FC<
   const [attachedNotice, setAttachedNotice] = useState(false);
   const [loggedNotice, setLoggedNotice] = useState(false);
   const [showQualityBars, setShowQualityBars] = useState(true);
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioSamples, setStudioSamples] = useState<
+    ReferenceAlignmentSampleInput[]
+  >([]);
 
   // Sync / hydrate from storedVerificationReport & storedTraces (e.g. window drag-drop)
   // and cleanly reset session on construct.id switch.
@@ -484,6 +496,9 @@ export const VerificationPanel: React.FC<
       setErrorMsg(null);
       setAttachedNotice(false);
       setLoggedNotice(false);
+      setStudioSamples(
+        nextStoredTraces.map((tr, i) => ab1TraceToAlignmentSample(tr, i)),
+      );
     } else {
       if (tracesChanged && nextStoredTraces.length > 0) {
         pendingScrollReadPosRef.current = null;
@@ -873,6 +888,16 @@ export const VerificationPanel: React.FC<
       }
 
       const targetConstruct = effectiveConstruct ?? construct;
+      // Also capture parsed samples (preserving .gbk features!) for instant 1-click handoff into Alignment Studio
+      void parseFilesToAlignmentSamples(files)
+        .then((parsedSamples) => {
+          if (parsedSamples.length > 0) {
+            setStudioSamples(parsedSamples);
+          }
+        })
+        .catch(() => {
+          // Non-blocking fallback
+        });
       if (loadedTraces.length > 0) {
         const nextTraces = [...loadedTraces];
         setTraces(nextTraces);
@@ -944,6 +969,7 @@ export const VerificationPanel: React.FC<
     const targetConstruct = effectiveConstruct ?? construct;
     const demoTrace = buildDemoSangerTrace(targetConstruct);
     setTraces([demoTrace]);
+    setStudioSamples([ab1TraceToAlignmentSample(demoTrace, 0)]);
     setSelectedTraceIdx(0);
     const report = verifySangerTraces(targetConstruct, [demoTrace]);
     setActiveReport({ kind: "sanger", report });
@@ -955,6 +981,14 @@ export const VerificationPanel: React.FC<
     setTraces([]);
     const targetConstruct = effectiveConstruct ?? construct;
     const demoReads = buildDemoNanoporeConsensus(targetConstruct);
+    setStudioSamples(
+      demoReads.map((r, i) => ({
+        id: `demo-ont-${Date.now()}-${i}`,
+        name: r.id,
+        sequence: r.sequence,
+        sourceKind: "consensus",
+      })),
+    );
     const report = verifyWholePlasmid(targetConstruct, demoReads);
     setActiveReport({ kind: "whole_plasmid", report });
   };
@@ -1154,24 +1188,35 @@ export const VerificationPanel: React.FC<
               theme={theme}
             />
           </div>
-          {existingAlignmentsCount > 0 && (
-            <span
-              className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[11px] ${
-                construct.metadata.inventory?.sequenceVerified === "verified"
-                  ? p.isDark
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-emerald-50 text-emerald-800 border border-emerald-200"
-                  : construct.metadata.inventory?.sequenceVerified ===
-                      "mismatches"
-                    ? p.isDark
-                      ? "bg-rose-500/20 text-rose-300"
-                      : "bg-rose-50 text-rose-800 border border-rose-200"
-                    : p.badgeNeutral
-              }`}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setStudioOpen(true)}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${p.buttonPrimary}`}
+              title="Open Plasmidsaurus-style full-screen gapped Alignment Studio (SNPs, indels, rearrangements)"
             >
-              {existingAlignmentsCount} attached
-            </span>
-          )}
+              <Maximize2 className="h-3 w-3 shrink-0" />
+              <span>Align Studio</span>
+            </button>
+            {existingAlignmentsCount > 0 && (
+              <span
+                className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[11px] ${
+                  construct.metadata.inventory?.sequenceVerified === "verified"
+                    ? p.isDark
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                    : construct.metadata.inventory?.sequenceVerified ===
+                        "mismatches"
+                      ? p.isDark
+                        ? "bg-rose-500/20 text-rose-300"
+                        : "bg-rose-50 text-rose-800 border border-rose-200"
+                      : p.badgeNeutral
+                }`}
+              >
+                {existingAlignmentsCount} attached
+              </span>
+            )}
+          </div>
         </div>
 
         {/* Keyboard-accessible Dropzone */}
@@ -2004,6 +2049,41 @@ export const VerificationPanel: React.FC<
           </div>
         )}
       </div>
+      <AlignmentStudioModal
+        isOpen={studioOpen}
+        theme={theme}
+        reference={effectiveConstruct ?? construct}
+        initialSamples={studioSamples}
+        onSelectRangeOnPlasmid={onSelectRange}
+        onAttachAlignments={(studioResults: ReferenceAlignmentResult[]) => {
+          if (studioResults.length === 0) return;
+          const allMatch = studioResults.every((r) => r.verdict === "match");
+          const anyMismatch = studioResults.some(
+            (r) => r.verdict === "mismatch" || r.verdict === "structural",
+          );
+          const nextStatus = allMatch
+            ? "verified"
+            : anyMismatch
+              ? "mismatches"
+              : "unverified";
+          onUpdateConstruct(
+            {
+              ...construct,
+              alignments: studioResults.map((r) => r.alignmentRecord),
+              metadata: {
+                ...construct.metadata,
+                updatedAt: new Date().toISOString(),
+                inventory: {
+                  ...construct.metadata.inventory,
+                  sequenceVerified: nextStatus,
+                },
+              },
+            },
+            `Attached ${studioResults.length} alignment(s) from Alignment Studio`,
+          );
+        }}
+        onClose={() => setStudioOpen(false)}
+      />
     </div>
   );
 };
