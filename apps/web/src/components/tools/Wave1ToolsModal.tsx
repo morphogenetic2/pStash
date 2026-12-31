@@ -71,6 +71,12 @@ import {
   type PhyloTreeCanvasHandle,
 } from "../../canvas/PhyloTreeCanvas";
 import { createIntegrationTransport } from "../../lib/ai-client";
+import {
+  applyAutoMolarRatios,
+  computeRecommendedMolarRatio,
+  extractAssemblyFragmentsForCloningMix,
+  type ExtractedAssemblyMix,
+} from "../../lib/cloning-mix-extract";
 import { useStrictOffline } from "../../lib/offline";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import { useModalFocusTrap } from "../common";
@@ -429,9 +435,44 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
   const [cloneRxnVol, setCloneRxnVol] = useState(20);
   const [cloneRxnCount, setCloneRxnCount] = useState(1);
   const [cloneOverage, setCloneOverage] = useState(true);
+  const [cloneAutoRatio, setCloneAutoRatio] = useState(true);
   const [cloneInserts, setCloneInserts] = useState<CloningMixInsertInput[]>([
     { name: "Insert_1", lengthBp: 750, concentrationNgUl: 25, molarRatio: 2 },
   ]);
+  const [loadedAssemblySource, setLoadedAssemblySource] = useState<string | null>(null);
+
+  const updateInsertsWithAutoRatio = (
+    updater: (prev: CloningMixInsertInput[]) => CloningMixInsertInput[],
+    methodOverride?: "gibson" | "golden_gate" | "ligation",
+    forceAuto?: boolean,
+  ) => {
+    const activeMethod = methodOverride ?? cloneMethod;
+    const useAuto = forceAuto ?? cloneAutoRatio;
+    setCloneInserts((prev) => {
+      const next = updater(prev);
+      return useAuto ? applyAutoMolarRatios(next, activeMethod) : next;
+    });
+  };
+
+  const assembledConstructOptions = useMemo<ExtractedAssemblyMix[]>(() => {
+    const out: ExtractedAssemblyMix[] = [];
+    for (const c of constructs) {
+      if (c.moleculeType === "protein") continue;
+      const extracted = extractAssemblyFragmentsForCloningMix(c);
+      if (extracted) out.push(extracted);
+    }
+    return out;
+  }, [constructs]);
+
+  const applyExtractedAssembly = (extracted: ExtractedAssemblyMix) => {
+    setCloneMethod(extracted.method);
+    setVectorName(extracted.vector.name);
+    setVectorLengthBp(extracted.vector.lengthBp);
+    setCloneInserts(extracted.inserts);
+    setLoadedAssemblySource(
+      `Loaded 1 vector + ${extracted.inserts.length} insert${extracted.inserts.length === 1 ? "" : "s"} from ${extracted.sourceConstructName} (${extracted.methodLabel})`,
+    );
+  };
 
   // 5b. Unit Converter
   const [convMolecule, setConvMolecule] = useState<"dsDNA" | "ssDNA" | "RNA">("dsDNA");
@@ -461,9 +502,17 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
   // Pre-populate calculator defaults from active construct when modal opens or construct switches
   useEffect(() => {
     if (!isOpen || !activeConstruct) return;
-    setVectorName(activeConstruct.name);
+    const extracted = extractAssemblyFragmentsForCloningMix(activeConstruct);
+    if (extracted) {
+      applyExtractedAssembly(extracted);
+    } else {
+      setLoadedAssemblySource(null);
+      setVectorName(activeConstruct.name);
+      if (activeConstruct.sequence.length > 0) {
+        setVectorLengthBp(activeConstruct.sequence.length);
+      }
+    }
     if (activeConstruct.sequence.length > 0) {
-      setVectorLengthBp(activeConstruct.sequence.length);
       setConvLengthNt(activeConstruct.sequence.length);
       if (activeConstruct.moleculeType === "RNA") setConvMolecule("RNA");
       else if (activeConstruct.moleculeType === "ssDNA") setConvMolecule("ssDNA");
@@ -2285,221 +2334,485 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                 ))}
               </div>
 
-              {/* 5a. Cloning Mix */}
+              {/* 5a. Cloning Mix (NEBuilder-style compact unified fragment table) */}
               {calcTab === "cloning" && (
                 <div className="space-y-3">
-                  <div className={`p-3 rounded-lg border space-y-3 ${panelBg}`}>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Method
-                        </label>
-                        <select
-                          value={cloneMethod}
-                          onChange={(e) =>
-                            setCloneMethod(
-                              e.target.value as "gibson" | "golden_gate" | "ligation",
-                            )
+                  {/* 1. Compact Reaction Settings Bar */}
+                  <div
+                    className={`px-3 py-2.5 rounded-lg border flex flex-wrap items-end gap-2.5 ${panelBg}`}
+                  >
+                    <div className="min-w-[185px] flex-1">
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider opacity-65 mb-1">
+                        Assembly Method
+                      </label>
+                      <select
+                        value={cloneMethod}
+                        onChange={(e) => {
+                          const nextMethod = e.target.value as
+                            | "gibson"
+                            | "golden_gate"
+                            | "ligation";
+                          setCloneMethod(nextMethod);
+                          if (cloneAutoRatio) {
+                            updateInsertsWithAutoRatio((prev) => prev, nextMethod, true);
                           }
-                          className={`${inputClass} w-full`}
+                        }}
+                        className={`${inputClass} w-full`}
+                      >
+                        <option value="gibson">Gibson / NEBuilder HiFi</option>
+                        <option value="golden_gate">Golden Gate (Type IIS)</option>
+                        <option value="ligation">T4 Restriction Ligation</option>
+                      </select>
+                    </div>
+                    <div className="w-[108px]">
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider opacity-65 mb-1">
+                        Vector <span className="normal-case">(ng)</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={vectorMassNg}
+                        onChange={(e) => setVectorMassNg(Number(e.target.value))}
+                        className={`${inputClass} w-full font-mono`}
+                      />
+                    </div>
+                    <div className="w-[104px]">
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider opacity-65 mb-1">
+                        Vol / Rxn <span className="normal-case">(µL)</span>
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        value={cloneRxnVol}
+                        onChange={(e) => setCloneRxnVol(Number(e.target.value))}
+                        className={`${inputClass} w-full font-mono`}
+                      />
+                    </div>
+                    <div className="w-[74px]">
+                      <label className="block text-[10px] font-semibold uppercase tracking-wider opacity-65 mb-1">
+                        Rxns
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={96}
+                        value={cloneRxnCount}
+                        onChange={(e) => setCloneRxnCount(Number(e.target.value))}
+                        className={`${inputClass} w-full font-mono`}
+                      />
+                    </div>
+                    <label
+                      className={`h-8 px-2.5 rounded-md border inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer select-none ${
+                        cloneOverage
+                          ? isDark
+                            ? "border-indigo-500/50 bg-indigo-500/15 text-indigo-200"
+                            : "border-indigo-300 bg-indigo-50 text-indigo-800"
+                          : isDark
+                            ? "border-slate-700 bg-slate-900/60 text-slate-300"
+                            : "border-slate-300 bg-white text-slate-700"
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={cloneOverage}
+                        onChange={(e) => setCloneOverage(e.target.checked)}
+                        className="accent-indigo-600 cursor-pointer"
+                      />
+                      +10% overage
+                    </label>
+                  </div>
+
+                  {/* 2. Unified NEB-Style Assembly Fragments Table (Headers ON TOP!) */}
+                  <div
+                    className={`rounded-lg border overflow-hidden ${
+                      isDark ? "border-slate-800 bg-slate-900/40" : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div
+                      className={`px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${
+                        isDark
+                          ? "border-slate-800 bg-slate-900/80"
+                          : "border-slate-200 bg-slate-50/90"
+                      }`}
+                    >
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider">
+                          Assembly Fragments
+                        </span>
+                        <span className="text-[11px] font-mono opacity-65">
+                          1 vector · {cloneInserts.length} insert
+                          {cloneInserts.length === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <label
+                          title="NEB guidelines: 2× for 2–3 fragments, 5× for inserts <200 bp, 1× equimolar for 4+ fragments (3× for T4 ligation). Editing any ratio manually overrides it."
+                          className={`h-7 px-2 rounded-md border inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer select-none ${
+                            cloneAutoRatio
+                              ? isDark
+                                ? "border-emerald-500/45 bg-emerald-500/15 text-emerald-200"
+                                : "border-emerald-300 bg-emerald-50 text-emerald-800"
+                              : isDark
+                                ? "border-slate-700 bg-slate-800 text-slate-300"
+                                : "border-slate-300 bg-white text-slate-600"
+                          }`}
                         >
-                          <option value="gibson">Gibson / NEBuilder HiFi</option>
-                          <option value="golden_gate">Golden Gate (Type IIS)</option>
-                          <option value="ligation">T4 Restriction Ligation</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Vector Name
-                        </label>
-                        <input
-                          type="text"
-                          value={vectorName}
-                          onChange={(e) => setVectorName(e.target.value)}
-                          className={`${inputClass} w-full`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Vector Length (bp)
-                        </label>
-                        <input
-                          type="number"
-                          min={50}
-                          value={vectorLengthBp}
-                          onChange={(e) => setVectorLengthBp(Number(e.target.value))}
-                          className={`${inputClass} w-full font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Vector Mass (ng)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          value={vectorMassNg}
-                          onChange={(e) => setVectorMassNg(Number(e.target.value))}
-                          className={`${inputClass} w-full font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Vector Conc (ng/µL)
-                        </label>
-                        <input
-                          type="number"
-                          min={0.5}
-                          step={0.5}
-                          value={vectorConcNgUl}
-                          onChange={(e) => setVectorConcNgUl(Number(e.target.value))}
-                          className={`${inputClass} w-full font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Total Vol / Rxn (µL)
-                        </label>
-                        <input
-                          type="number"
-                          min={5}
-                          value={cloneRxnVol}
-                          onChange={(e) => setCloneRxnVol(Number(e.target.value))}
-                          className={`${inputClass} w-full font-mono`}
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[10px] uppercase opacity-70 mb-1">
-                          Reactions (n)
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={96}
-                          value={cloneRxnCount}
-                          onChange={(e) => setCloneRxnCount(Number(e.target.value))}
-                          className={`${inputClass} w-full font-mono`}
-                        />
-                      </div>
-                      <div className="flex items-end pb-1">
-                        <label className="inline-flex items-center gap-1.5 text-[11px] cursor-pointer">
                           <input
                             type="checkbox"
-                            checked={cloneOverage}
-                            onChange={(e) => setCloneOverage(e.target.checked)}
+                            checked={cloneAutoRatio}
+                            onChange={(e) => {
+                              const checked = e.target.checked;
+                              setCloneAutoRatio(checked);
+                              if (checked) {
+                                updateInsertsWithAutoRatio((prev) => prev, cloneMethod, true);
+                              }
+                            }}
+                            className="accent-emerald-600 cursor-pointer"
                           />
-                          +10% pipetting overage
+                          Auto-ratio
                         </label>
-                      </div>
-                    </div>
-
-                    {/* Inserts list */}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider opacity-70">
-                          Inserts ({cloneInserts.length})
-                        </span>
+                        {constructs.some((c) => c.moleculeType !== "protein" && c.sequence.length > 0) && (
+                          <select
+                            value=""
+                            aria-label="Load assembly or add fragment from open tab"
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              if (!val) return;
+                              if (val.startsWith("assembly:")) {
+                                const cid = val.slice("assembly:".length);
+                                const found = assembledConstructOptions.find(
+                                  (a) => a.sourceConstructId === cid,
+                                );
+                                if (found) applyExtractedAssembly(found);
+                                return;
+                              }
+                              const cid = val.startsWith("insert:")
+                                ? val.slice("insert:".length)
+                                : val;
+                              const picked = constructs.find((c) => c.id === cid);
+                              if (!picked) return;
+                              updateInsertsWithAutoRatio((prev) => [
+                                ...prev,
+                                {
+                                  name: picked.name,
+                                  lengthBp: picked.sequence.length,
+                                  concentrationNgUl: 25,
+                                  molarRatio: computeRecommendedMolarRatio(
+                                    cloneMethod,
+                                    1 + prev.length + 1,
+                                    picked.sequence.length,
+                                  ),
+                                },
+                              ]);
+                            }}
+                            className={`h-7 rounded-md border px-2 text-[11px] cursor-pointer ${
+                              isDark
+                                ? "border-slate-700 bg-slate-800 text-slate-200"
+                                : "border-slate-300 bg-white text-slate-700"
+                            }`}
+                          >
+                            <option value="">+ From Open Tab…</option>
+                            {assembledConstructOptions.length > 0 && (
+                              <optgroup label="Auto-Fill Assembly (Vector + Inserts)">
+                                {assembledConstructOptions.map((a) => (
+                                  <option
+                                    key={`assembly:${a.sourceConstructId}`}
+                                    value={`assembly:${a.sourceConstructId}`}
+                                  >
+                                    ⚡ {a.sourceConstructName} ({a.methodLabel} · {a.totalParts} parts)
+                                  </option>
+                                ))}
+                              </optgroup>
+                            )}
+                            <optgroup label="Add Single Fragment as Insert">
+                              {constructs
+                                .filter((c) => c.moleculeType !== "protein" && c.sequence.length > 0)
+                                .map((c) => (
+                                  <option key={`insert:${c.id}`} value={`insert:${c.id}`}>
+                                    {c.name} ({c.sequence.length.toLocaleString()} bp)
+                                  </option>
+                                ))}
+                            </optgroup>
+                          </select>
+                        )}
+                        {cloneInserts.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCloneInserts([]);
+                              setLoadedAssemblySource(null);
+                            }}
+                            className={subtleBtnClass}
+                            title="Remove all insert fragments"
+                          >
+                            Clear Inserts
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() =>
-                            setCloneInserts((prev) => [
+                            updateInsertsWithAutoRatio((prev) => [
                               ...prev,
                               {
                                 name: `Insert_${prev.length + 1}`,
                                 lengthBp: 800,
                                 concentrationNgUl: 25,
-                                molarRatio: cloneMethod === "ligation" ? 3 : 2,
+                                molarRatio: computeRecommendedMolarRatio(
+                                  cloneMethod,
+                                  1 + prev.length + 1,
+                                  800,
+                                ),
                               },
                             ])
                           }
-                          className={subtleBtnClass}
+                          className="h-7 px-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Plus className="w-3 h-3" />
-                          Add Insert
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Fragment
                         </button>
                       </div>
-                      {cloneInserts.map((ins, idx) => (
-                        <div
-                          key={idx}
-                          className="grid grid-cols-12 gap-2 items-center"
+                    </div>
+
+                    {loadedAssemblySource && (
+                      <div
+                        className={`px-3 py-1.5 border-b flex items-center justify-between gap-2 text-[11px] ${
+                          isDark
+                            ? "border-indigo-500/20 bg-indigo-500/10 text-indigo-200"
+                            : "border-indigo-200/80 bg-indigo-50/70 text-indigo-800"
+                        }`}
+                      >
+                        <span>
+                          {loadedAssemblySource} — enter your measured{" "}
+                          <span className="font-mono">ng/µL</span> concentrations (toggle the Vector
+                          checkbox if needed).
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLoadedAssemblySource(null)}
+                          aria-label="Dismiss assembly auto-fill notice"
+                          className="p-0.5 rounded opacity-65 hover:opacity-100 cursor-pointer"
                         >
-                          <input
-                            type="text"
-                            value={ins.name}
-                            onChange={(e) =>
-                              setCloneInserts((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, name: e.target.value } : it,
-                                ),
-                              )
-                            }
-                            placeholder="Insert name"
-                            className={`${inputClass} col-span-4`}
-                          />
-                          <input
-                            type="number"
-                            min={20}
-                            value={ins.lengthBp}
-                            onChange={(e) =>
-                              setCloneInserts((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, lengthBp: Number(e.target.value) } : it,
-                                ),
-                              )
-                            }
-                            title="Insert length (bp)"
-                            className={`${inputClass} col-span-3 font-mono`}
-                          />
-                          <input
-                            type="number"
-                            min={0.5}
-                            step={0.5}
-                            value={ins.concentrationNgUl}
-                            onChange={(e) =>
-                              setCloneInserts((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx
-                                    ? { ...it, concentrationNgUl: Number(e.target.value) }
-                                    : it,
-                                ),
-                              )
-                            }
-                            title="Insert concentration (ng/µL)"
-                            className={`${inputClass} col-span-2 font-mono`}
-                          />
-                          <input
-                            type="number"
-                            min={0.5}
-                            step={0.5}
-                            value={ins.molarRatio}
-                            onChange={(e) =>
-                              setCloneInserts((prev) =>
-                                prev.map((it, i) =>
-                                  i === idx ? { ...it, molarRatio: Number(e.target.value) } : it,
-                                ),
-                              )
-                            }
-                            title="Molar ratio (insert : vector)"
-                            className={`${inputClass} col-span-2 font-mono`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCloneInserts((prev) => prev.filter((_, i) => i !== idx))
-                            }
-                            className="col-span-1 p-1.5 rounded hover:bg-rose-500/20 text-rose-400 flex justify-center cursor-pointer"
-                            aria-label={`Remove ${ins.name}`}
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      ))}
-                      <div className="grid grid-cols-12 gap-2 text-[10px] opacity-60 px-1">
-                        <span className="col-span-4">Name</span>
-                        <span className="col-span-3">Length (bp)</span>
-                        <span className="col-span-2">Conc (ng/µL)</span>
-                        <span className="col-span-2">Ratio (:1)</span>
+                          <X className="w-3 h-3" />
+                        </button>
                       </div>
+                    )}
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr
+                            className={`text-[10px] font-semibold uppercase tracking-wider border-b ${
+                              isDark
+                                ? "border-slate-800 bg-slate-900/50 text-slate-400"
+                                : "border-slate-200 bg-slate-50/60 text-slate-500"
+                            }`}
+                          >
+                            <th className="w-16 px-2.5 py-1.5 text-center">Vector</th>
+                            <th className="px-2 py-1.5">Fragment Name</th>
+                            <th className="w-32 px-2 py-1.5">
+                              Length <span className="normal-case">(bp)</span>
+                            </th>
+                            <th className="w-32 px-2 py-1.5">
+                              Conc <span className="normal-case">(ng/µL)</span>
+                            </th>
+                            <th className="w-28 px-2 py-1.5">
+                              Ratio <span className="normal-case">(:1)</span>
+                            </th>
+                            <th className="w-10 px-2 py-1.5" aria-label="Actions" />
+                          </tr>
+                        </thead>
+                        <tbody
+                          className={`divide-y ${
+                            isDark ? "divide-slate-800/70" : "divide-slate-100"
+                          }`}
+                        >
+                          {/* Vector Backbone Row */}
+                          <tr
+                            className={
+                              isDark ? "bg-indigo-500/[0.08]" : "bg-indigo-50/55"
+                            }
+                          >
+                            <td className="px-2.5 py-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked
+                                readOnly
+                                aria-label="Vector backbone"
+                                title="Vector backbone (reference for molar ratios)"
+                                className="accent-indigo-600 w-3.5 h-3.5 align-middle"
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="text"
+                                value={vectorName}
+                                onChange={(e) => setVectorName(e.target.value)}
+                                placeholder="Vector name"
+                                className={`${inputClass} w-full font-medium`}
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                min={50}
+                                value={vectorLengthBp}
+                                onChange={(e) => setVectorLengthBp(Number(e.target.value))}
+                                title="Vector length (bp)"
+                                className={`${inputClass} w-full font-mono`}
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <input
+                                type="number"
+                                min={0.5}
+                                step={0.5}
+                                value={vectorConcNgUl}
+                                onChange={(e) => setVectorConcNgUl(Number(e.target.value))}
+                                title="Vector concentration (ng/µL)"
+                                className={`${inputClass} w-full font-mono`}
+                              />
+                            </td>
+                            <td className="px-2 py-2">
+                              <span
+                                className={`inline-flex h-8 w-full items-center justify-center rounded-md border font-mono text-[11px] font-semibold ${
+                                  isDark
+                                    ? "border-indigo-500/30 bg-indigo-500/15 text-indigo-200"
+                                    : "border-indigo-200 bg-indigo-100/70 text-indigo-800"
+                                }`}
+                                title={`Reference backbone (${vectorMassNg} ng)`}
+                              >
+                                1× (ref)
+                              </span>
+                            </td>
+                            <td className="px-2 py-2 text-center" />
+                          </tr>
+
+                          {/* Insert Fragment Rows */}
+                          {cloneInserts.map((ins, idx) => (
+                            <tr
+                              key={idx}
+                              className={
+                                isDark
+                                  ? "hover:bg-slate-800/30"
+                                  : "hover:bg-slate-50/70"
+                              }
+                            >
+                              <td className="px-2.5 py-2 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={false}
+                                  onChange={() => {
+                                    // Promote this fragment to Vector and move previous Vector into Inserts (NEBuilder style)
+                                    const prevVec = {
+                                      name: vectorName || "Vector",
+                                      lengthBp: vectorLengthBp,
+                                      concentrationNgUl: vectorConcNgUl,
+                                      molarRatio: ins.molarRatio,
+                                    };
+                                    setVectorName(ins.name);
+                                    setVectorLengthBp(ins.lengthBp);
+                                    setVectorConcNgUl(ins.concentrationNgUl);
+                                    updateInsertsWithAutoRatio((prev) =>
+                                      prev.map((it, i) => (i === idx ? prevVec : it)),
+                                    );
+                                  }}
+                                  aria-label={`Set ${ins.name} as vector`}
+                                  title="Click to make this fragment the Vector backbone"
+                                  className="accent-indigo-600 w-3.5 h-3.5 align-middle cursor-pointer"
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="text"
+                                  value={ins.name}
+                                  onChange={(e) =>
+                                    setCloneInserts((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx ? { ...it, name: e.target.value } : it,
+                                      ),
+                                    )
+                                  }
+                                  placeholder="Insert name"
+                                  className={`${inputClass} w-full`}
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="number"
+                                  min={20}
+                                  value={ins.lengthBp}
+                                  onChange={(e) => {
+                                    const nextLen = Number(e.target.value);
+                                    updateInsertsWithAutoRatio((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx ? { ...it, lengthBp: nextLen } : it,
+                                      ),
+                                    );
+                                  }}
+                                  title="Insert length (bp)"
+                                  className={`${inputClass} w-full font-mono`}
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="number"
+                                  min={0.5}
+                                  step={0.5}
+                                  value={ins.concentrationNgUl}
+                                  onChange={(e) =>
+                                    setCloneInserts((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx
+                                          ? {
+                                              ...it,
+                                              concentrationNgUl: Number(e.target.value),
+                                            }
+                                          : it,
+                                      ),
+                                    )
+                                  }
+                                  title="Insert concentration (ng/µL)"
+                                  className={`${inputClass} w-full font-mono`}
+                                />
+                              </td>
+                              <td className="px-2 py-2">
+                                <input
+                                  type="number"
+                                  min={0.5}
+                                  step={0.5}
+                                  value={ins.molarRatio}
+                                  onChange={(e) => {
+                                    setCloneAutoRatio(false);
+                                    const nextRatio = Number(e.target.value);
+                                    setCloneInserts((prev) =>
+                                      prev.map((it, i) =>
+                                        i === idx ? { ...it, molarRatio: nextRatio } : it,
+                                      ),
+                                    );
+                                  }}
+                                  title="Molar ratio (insert : vector) — editing manually disables Auto-ratio"
+                                  className={`${inputClass} w-full font-mono`}
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    updateInsertsWithAutoRatio((prev) =>
+                                      prev.filter((_, i) => i !== idx),
+                                    )
+                                  }
+                                  className="p-1.5 rounded hover:bg-rose-500/15 text-rose-500 inline-flex justify-center cursor-pointer"
+                                  aria-label={`Remove ${ins.name}`}
+                                  title={`Remove ${ins.name}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
 
@@ -2520,12 +2833,15 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                   )}
 
-                  {/* Output Recipe Table */}
+                  {/* 3. Output Pipetting Recipe Table */}
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold">
-                        Pipetting Recipe · Total DNA {cloningMixResult.totalDnaPmol} pmol (×
-                        {cloningMixResult.scaleFactor} scale)
+                      <span className="text-xs font-semibold">
+                        Pipetting Recipe · Total DNA{" "}
+                        <span className="font-mono">{cloningMixResult.totalDnaPmol} pmol</span>{" "}
+                        <span className="font-normal opacity-70">
+                          (×{cloningMixResult.scaleFactor} scale)
+                        </span>
                       </span>
                       <button
                         type="button"
@@ -2560,21 +2876,35 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                         >
                           <tr>
                             <th className="px-3 py-2">Reagent</th>
-                            <th className="px-2 py-2 text-right">Mass (ng)</th>
-                            <th className="px-2 py-2 text-right">pmol</th>
-                            <th className="px-2 py-2 text-right">1× Rxn (µL)</th>
+                            <th className="px-2 py-2 text-right">
+                              Mass <span className="normal-case">(ng)</span>
+                            </th>
+                            <th className="px-2 py-2 text-right normal-case">pmol</th>
+                            <th className="px-2 py-2 text-right">
+                              1× Rxn <span className="normal-case">(µL)</span>
+                            </th>
                             <th className="px-3 py-2 text-right">
                               Master Mix (×{cloningMixResult.scaleFactor})
                             </th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-800/40 font-mono text-[11px]">
+                        <tbody
+                          className={`divide-y font-mono text-[11px] ${
+                            isDark ? "divide-slate-800/60" : "divide-slate-200/70"
+                          }`}
+                        >
                           {cloningMixResult.lines.map((line, i) => (
                             <tr key={i}>
                               <td className="px-3 py-2 font-sans font-medium">
                                 {line.reagent}
                                 {line.warning && (
-                                  <div className="text-[10px] text-amber-400">{line.warning}</div>
+                                  <div
+                                    className={`text-[10px] ${
+                                      isDark ? "text-amber-400" : "text-amber-700"
+                                    }`}
+                                  >
+                                    {line.warning}
+                                  </div>
                                 )}
                               </td>
                               <td className="px-2 py-2 text-right">
@@ -2585,10 +2915,18 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                               <td className="px-2 py-2 text-right">
                                 {line.pmol !== undefined ? line.pmol.toFixed(4) : "—"}
                               </td>
-                              <td className="px-2 py-2 text-right font-semibold text-emerald-400">
+                              <td
+                                className={`px-2 py-2 text-right font-semibold ${
+                                  isDark ? "text-emerald-400" : "text-emerald-700"
+                                }`}
+                              >
                                 {line.volumePerRxnUl.toFixed(2)} µL
                               </td>
-                              <td className="px-3 py-2 text-right font-semibold text-indigo-400">
+                              <td
+                                className={`px-3 py-2 text-right font-semibold ${
+                                  isDark ? "text-indigo-400" : "text-indigo-700"
+                                }`}
+                              >
                                 {line.totalMasterMixUl.toFixed(2)} µL
                               </td>
                             </tr>
@@ -2622,7 +2960,10 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Length ({convMolecule === "dsDNA" ? "bp" : "nt"})
+                        Length{" "}
+                        <span className="normal-case">
+                          ({convMolecule === "dsDNA" ? "bp" : "nt"})
+                        </span>
                       </label>
                       <div className="flex items-center gap-1">
                         <input
@@ -2651,7 +2992,10 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Value ({convUnit === "ng_per_ul" ? "ng/µL" : "nM"})
+                        Value{" "}
+                        <span className="normal-case">
+                          ({convUnit === "ng_per_ul" ? "ng/µL" : "nM"})
+                        </span>
                       </label>
                       <input
                         type="number"
@@ -2693,7 +3037,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                       },
                     ].map((card) => (
                       <div key={card.label} className={`p-3 rounded-lg border ${panelBg}`}>
-                        <div className="text-[10px] uppercase tracking-wider opacity-65">
+                        <div className="text-[10px] tracking-wider opacity-65">
                           {card.label}
                         </div>
                         <div className={`mt-1 text-sm font-bold font-mono ${card.accent}`}>
@@ -2711,7 +3055,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                   <div className={`p-3 rounded-lg border grid grid-cols-2 sm:grid-cols-4 gap-3 ${panelBg}`}>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Tube Yield (nmol)
+                        Tube Yield <span className="normal-case">(nmol)</span>
                       </label>
                       <input
                         type="number"
@@ -2724,7 +3068,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Master Stock (µM)
+                        Master Stock <span className="normal-case">(µM)</span>
                       </label>
                       <input
                         type="number"
@@ -2736,7 +3080,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Working Aliquot (µM)
+                        Working Aliquot <span className="normal-case">(µM)</span>
                       </label>
                       <input
                         type="number"
@@ -2748,7 +3092,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Working Vol (µL)
+                        Working Vol <span className="normal-case">(µL)</span>
                       </label>
                       <input
                         type="number"
@@ -2769,7 +3113,10 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                       }`}
                     >
                       <div className="text-[11px] uppercase tracking-wider opacity-70">
-                        Step 1 · Master Stock ({oligoResuspResult.targetStockUm} µM)
+                        Step 1 · Master Stock{" "}
+                        <span className="normal-case">
+                          ({oligoResuspResult.targetStockUm} µM)
+                        </span>
                       </div>
                       <div className="mt-1.5 text-2xl font-bold font-mono text-emerald-400">
                         Add {oligoResuspResult.bufferToAddUl.toFixed(1)} µL TE / H₂O
@@ -2788,7 +3135,10 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                       }`}
                     >
                       <div className="text-[11px] uppercase tracking-wider opacity-70">
-                        Step 2 · Working Aliquot ({oligoResuspResult.workingStockUm} µM)
+                        Step 2 · Working Aliquot{" "}
+                        <span className="normal-case">
+                          ({oligoResuspResult.workingStockUm} µM)
+                        </span>
                       </div>
                       <div className="mt-1.5 text-lg font-bold font-mono text-indigo-400 flex items-center gap-2">
                         <span>{oligoResuspResult.workingStockTransferUl.toFixed(1)} µL stock</span>
@@ -2859,7 +3209,7 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                     </div>
                     <div>
                       <label className="block text-[10px] uppercase opacity-70 mb-1">
-                        Final Vol / Step (µL)
+                        Final Vol / Step <span className="normal-case">(µL)</span>
                       </label>
                       <input
                         type="number"
@@ -2907,10 +3257,18 @@ export const Wave1ToolsModal: React.FC<Wave1ToolsModalProps> = ({
                         <tr>
                           <th className="px-3 py-2">Step</th>
                           <th className="px-2 py-2 font-sans">Tube / Well</th>
-                          <th className="px-2 py-2 text-right">Conc ({dilUnitLabel})</th>
-                          <th className="px-2 py-2 text-right">Transfer Prev (µL)</th>
-                          <th className="px-2 py-2 text-right">Diluent (µL)</th>
-                          <th className="px-3 py-2 text-right">Final Vol (µL)</th>
+                          <th className="px-2 py-2 text-right">
+                            Conc <span className="normal-case">({dilUnitLabel})</span>
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            Transfer Prev <span className="normal-case">(µL)</span>
+                          </th>
+                          <th className="px-2 py-2 text-right">
+                            Diluent <span className="normal-case">(µL)</span>
+                          </th>
+                          <th className="px-3 py-2 text-right">
+                            Final Vol <span className="normal-case">(µL)</span>
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/40">
