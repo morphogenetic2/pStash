@@ -12,6 +12,8 @@ export interface AutoAnnotateModalProps {
   seqLength: number;
   candidates: readonly Feature[];
   hits: readonly AnnotationHit[];
+  modalTitle?: string;
+  sourceSubtitle?: string;
   onPreviewRange?: (start: number, end: number) => void;
   onClose: () => void;
   onApply: (selectedFeatures: Feature[]) => void;
@@ -39,6 +41,8 @@ export const AutoAnnotateModal: React.FC<AutoAnnotateModalProps> = ({
   seqLength,
   candidates,
   hits,
+  modalTitle,
+  sourceSubtitle,
   onPreviewRange,
   onClose,
   onApply,
@@ -157,9 +161,10 @@ export const AutoAnnotateModal: React.FC<AutoAnnotateModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 id={titleId} className="text-sm font-semibold truncate">
-                Detect Common Features — {constructName}
+                {modalTitle ?? `Detect Common Features — ${constructName}`}
               </h2>
               <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                {sourceSubtitle ? `${sourceSubtitle} · ` : ""}
                 Found {candidates.length} new feature
                 {candidates.length === 1 ? "" : "s"}. Select which ones to add.
               </p>

@@ -5,7 +5,10 @@ import {
   ArrowRight,
   Check,
   Copy,
+  Database,
   Edit3,
+  FileInput,
+  Loader2,
   Minus,
   Plus,
   RotateCw,
@@ -25,6 +28,11 @@ import {
   type Strand,
 } from "@pstash/bio-core";
 import { AutoAnnotateModal } from "./AutoAnnotateModal";
+import { ImportFeaturesFromFileModal } from "./ImportFeaturesFromFileModal";
+import {
+  runOpenDbDeepAnnotate,
+  transferFeaturesFromConstruct,
+} from "../../lib/feature-import";
 import type { InspectorPanelProps } from "./types";
 import {
   ALL_FEATURE_TYPES,
@@ -174,7 +182,12 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     candidates: Feature[];
     hits: AnnotationHit[];
     customCount: number;
+    modalTitle?: string;
+    sourceSubtitle?: string;
+    applyLabel?: string;
   } | null>(null);
+  const [importFromFileOpen, setImportFromFileOpen] = useState(false);
+  const [openDbBusy, setOpenDbBusy] = useState(false);
 
   // Reset search, category filter, form, and banner on construct switch
   useEffect(() => {
@@ -185,6 +198,7 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     setHighlightedId(null);
     setStatusBanner(null);
     setPendingAutoAnnotate(null);
+    setImportFromFileOpen(false);
   }, [construct.id]);
 
   useEffect(() => {
@@ -274,6 +288,7 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
         candidates: result.newFeatures,
         hits: result.hits,
         customCount: customTemplates.length,
+        applyLabel: `COMMON_FEATURES${customTemplates.length > 0 ? ` + ${customTemplates.length} custom` : ""}`,
       });
     } else {
       setStatusBanner({
@@ -283,9 +298,77 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
     }
   };
 
+  const handleOpenDbAnnotate = async () => {
+    if (isProtein || openDbBusy) return;
+    setOpenDbBusy(true);
+    setStatusBanner(null);
+    try {
+      const customTemplates: FeatureTemplate[] = (customFeatures ?? [])
+        .filter((cf) => cf.moleculeType !== "protein" && cf.sequence.length > 0)
+        .map((cf) => ({
+          id: cf.id,
+          name: cf.name,
+          type: cf.type,
+          sequence: cf.sequence,
+          color: cf.color,
+          strand: cf.strand,
+          description: cf.notes,
+        }));
+      const res = await runOpenDbDeepAnnotate(construct, customTemplates);
+      if (res.newFeatures.length > 0) {
+        setPendingAutoAnnotate({
+          candidates: res.newFeatures,
+          hits: res.hits,
+          customCount: customTemplates.length,
+          modalTitle: `OpenDB Deep Scan — ${construct.name}`,
+          sourceSubtitle: `OpenPlasmid (${res.packStats.dnaCount} DNA) + FPbase (${res.packStats.proteinCount} FPs)`,
+          applyLabel: "OpenPlasmid + FPbase",
+        });
+      } else {
+        setStatusBanner({
+          kind: "info",
+          text: `Scanned OpenPlasmid (${res.packStats.dnaCount} parts) + FPbase (${res.packStats.proteinCount} FPs) — no new features found.`,
+        });
+      }
+    } catch (err) {
+      setStatusBanner({
+        kind: "info",
+        text:
+          err instanceof Error
+            ? `OpenDB scan failed: ${err.message}`
+            : "OpenDB scan failed.",
+      });
+    } finally {
+      setOpenDbBusy(false);
+    }
+  };
+
+  const handleTransferFromSource = (source: Construct, minIdentity: number) => {
+    setImportFromFileOpen(false);
+    const res = transferFeaturesFromConstruct(construct, source, {
+      minIdentity,
+      preserveExisting: true,
+    });
+    if (res.newFeatures.length > 0) {
+      setPendingAutoAnnotate({
+        candidates: res.newFeatures,
+        hits: res.hits,
+        customCount: 0,
+        modalTitle: `Transfer Features from ${source.name}`,
+        sourceSubtitle: `Matched against ${res.sourceFeatureCount} feature${res.sourceFeatureCount === 1 ? "" : "s"} (≥${Math.round(minIdentity * 100)}% identity)`,
+        applyLabel: source.name,
+      });
+    } else {
+      setStatusBanner({
+        kind: "info",
+        text: `No new matching features found from "${source.name}" at ≥${Math.round(minIdentity * 100)}% identity.`,
+      });
+    }
+  };
+
   const handleApplyAutoAnnotate = (selectedFeatures: Feature[]) => {
     if (selectedFeatures.length === 0) return;
-    const customCount = pendingAutoAnnotate?.customCount ?? 0;
+    const applyLabel = pendingAutoAnnotate?.applyLabel ?? "COMMON_FEATURES";
     onUpdateConstruct(
       {
         ...construct,
@@ -295,15 +378,13 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
           updatedAt: new Date().toISOString(),
         },
       },
-      `Auto-annotated ${selectedFeatures.length} feature(s)`,
+      `Imported ${selectedFeatures.length} feature(s) from ${applyLabel}`,
     );
     setStatusBanner({
       kind: "success",
       text: `Added ${selectedFeatures.length} feature${
         selectedFeatures.length === 1 ? "" : "s"
-      } from COMMON_FEATURES${
-        customCount > 0 ? ` + ${customCount} custom` : ""
-      }.`,
+      } from ${applyLabel}.`,
     });
   };
 
@@ -550,6 +631,37 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Feature Import & Expanded OpenDB Row */}
+        {!isProtein && (
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setImportFromFileOpen(true)}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer ${p.buttonSecondary}`}
+              title="Transfer matching features from a plasmid in your Scratchpad, Folder Tree, or an external file (.dna/.gbk/.ape)"
+            >
+              <FileInput className="h-3 w-3 shrink-0" />
+              <span className="truncate">From File</span>
+            </button>
+            <button
+              type="button"
+              disabled={openDbBusy}
+              onClick={() => void handleOpenDbAnnotate()}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium cursor-pointer disabled:opacity-55 ${p.buttonSecondary}`}
+              title="Offline deep scan against OpenPlasmid (368 plasmid parts) + FPbase (992 fluorescent proteins, codon-agnostic 6-frame)"
+            >
+              {openDbBusy ? (
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+              ) : (
+                <Database className="h-3 w-3 shrink-0 text-emerald-500" />
+              )}
+              <span className="truncate">
+                {openDbBusy ? "Scanning..." : "OpenDB (FPbase+)"}
+              </span>
+            </button>
+          </div>
+        )}
 
         {/* Search input */}
         <div className="relative">
@@ -1047,9 +1159,19 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
         seqLength={seqLen}
         candidates={pendingAutoAnnotate?.candidates ?? []}
         hits={pendingAutoAnnotate?.hits ?? []}
+        modalTitle={pendingAutoAnnotate?.modalTitle}
+        sourceSubtitle={pendingAutoAnnotate?.sourceSubtitle}
         onPreviewRange={(start, end) => onSelectRange(start, end)}
         onClose={() => setPendingAutoAnnotate(null)}
         onApply={handleApplyAutoAnnotate}
+      />
+
+      <ImportFeaturesFromFileModal
+        isOpen={importFromFileOpen}
+        isDark={p.isDark}
+        targetConstruct={construct}
+        onClose={() => setImportFromFileOpen(false)}
+        onSelectSourceConstruct={handleTransferFromSource}
       />
     </div>
   );
