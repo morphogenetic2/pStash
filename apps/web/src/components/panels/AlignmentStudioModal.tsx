@@ -2161,10 +2161,6 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                             const isDel = sCh === "-";
                             const isSub = !isIns && !isDel && sCh !== " " && rCh !== sCh;
                             const isInv = inversionColSet.has(col);
-                            const isFocusCol =
-                              focusedDiff &&
-                              col >= focusedDiff.colStart &&
-                              col < focusedDiff.colEnd;
 
                             let cellClass = isDark
                               ? "text-slate-200"
@@ -2192,10 +2188,6 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                 }}
                                 className={`absolute top-0 h-[24px] flex items-center justify-center text-[12.5px] leading-none ${cellClass} ${
                                   isInv ? "border-t-2 border-orange-500" : ""
-                                } ${
-                                  isFocusCol
-                                    ? "ring-1 ring-inset ring-indigo-400"
-                                    : ""
                                 }`}
                               >
                                 {rCh}
@@ -2203,6 +2195,18 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                             );
                           },
                         )}
+                        {focusedDiff &&
+                          focusedDiff.colEnd > visStartCol &&
+                          focusedDiff.colStart < visEndCol && (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                left: `${focusedDiff.colStart * COL_WIDTH_PX}px`,
+                                width: `${Math.max(1, focusedDiff.colEnd - focusedDiff.colStart) * COL_WIDTH_PX}px`,
+                              }}
+                              className="pointer-events-none absolute top-0 h-[24px] rounded-[3px] border border-indigo-500 z-10"
+                            />
+                          )}
                       </div>
                     </div>
 
@@ -2233,10 +2237,6 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                             const isUnaligned = sCh === " ";
                             const isSub = !isIns && !isDel && !isUnaligned && rCh !== sCh;
                             const isInv = inversionColSet.has(col);
-                            const isFocusCol =
-                              focusedDiff &&
-                              col >= focusedDiff.colStart &&
-                              col < focusedDiff.colEnd;
 
                             let cellClass = isDark
                               ? "text-slate-300"
@@ -2264,10 +2264,6 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                 }}
                                 className={`absolute top-0 h-[24px] flex items-center justify-center text-[12.5px] leading-none ${cellClass} ${
                                   isInv ? "border-b-2 border-orange-500" : ""
-                                } ${
-                                  isFocusCol
-                                    ? "ring-1 ring-inset ring-indigo-400"
-                                    : ""
                                 }`}
                               >
                                 {isUnaligned ? "·" : sCh}
@@ -2275,6 +2271,18 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                             );
                           },
                         )}
+                        {focusedDiff &&
+                          focusedDiff.colEnd > visStartCol &&
+                          focusedDiff.colStart < visEndCol && (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                left: `${focusedDiff.colStart * COL_WIDTH_PX}px`,
+                                width: `${Math.max(1, focusedDiff.colEnd - focusedDiff.colStart) * COL_WIDTH_PX}px`,
+                              }}
+                              className="pointer-events-none absolute top-0 h-[24px] rounded-[3px] border border-indigo-500 z-10"
+                            />
+                          )}
                       </div>
                     </div>
 
