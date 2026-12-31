@@ -129,4 +129,43 @@ describe("alignSampleToReference (gapped & structural alignment engine)", () => 
     expect(res.alignedSample.endsWith("   ")).toBe(true);
     expect(res.diffs[0]?.refStart).toBe(1750);
   });
+
+  it("preserves IUPAC ambiguity codes without shifting downstream CDS coordinates or translations", () => {
+    const base = PET28A_EGFP_CONSTRUCT.sequence.toUpperCase();
+    // Inject 9 IUPAC ambiguity bases upstream of a synthetic CDS at index 600
+    const prefix = base.slice(0, 200) + "RYSWKMBDH" + base.slice(209, 600);
+    const cdsSeq = "ATGAACAGCCTGATCAAAGAAAACATGCGGATGAAG";
+    const fullSeq = prefix + cdsSeq + base.slice(600 + cdsSeq.length);
+
+    const refWithIupac = {
+      ...PET28A_EGFP_CONSTRUCT,
+      sequence: fullSeq,
+      features: [
+        {
+          id: "mruby-test",
+          name: "mRuby",
+          type: "CDS" as const,
+          strand: 1 as const,
+          color: "#F43F5E",
+          segments: [{ start: 600, end: 600 + cdsSeq.length }],
+        },
+      ],
+    };
+
+    const res = alignSampleToReference(refWithIupac, {
+      id: "identical-iupac",
+      name: "PB-Blast-Dest",
+      sequence: fullSeq,
+      sourceKind: "consensus",
+    });
+
+    expect(res.verdict).toBe("match");
+    expect(res.diffs).toHaveLength(0);
+    expect(res.referenceLength).toBe(fullSeq.length);
+    expect(res.alignedRef.length).toBe(fullSeq.length);
+    const cdsCol = res.refPosToCol[600];
+    expect(cdsCol).toBe(600);
+    expect(res.alignedRef.slice(cdsCol, cdsCol + 9)).toBe("ATGAACAGC");
+    expect(res.alignedSample.slice(cdsCol, cdsCol + 9)).toBe("ATGAACAGC");
+  });
 });

@@ -294,13 +294,20 @@ function buildVisibleCodonPills(
       const leftBp = Math.min(bp0, bp2);
       const rightBp = Math.max(bp0, bp2);
       const cL = aln.refPosToCol[leftBp];
+      const cM = aln.refPosToCol[leftBp + 1];
       const cR = aln.refPosToCol[rightBp];
-      if (cL === undefined || cR === undefined) continue;
+      if (cL === undefined || cM === undefined || cR === undefined) continue;
       if (cR + 1 < visStartCol || cL > visEndCol) continue;
       if (seenRefCol.has(cL)) continue;
       seenRefCol.add(cL);
 
-      const rawTriplet = reference.sequence.slice(leftBp, rightBp + 1).toUpperCase();
+      const bL = aln.alignedRef[cL];
+      const bM = aln.alignedRef[cM];
+      const bR = aln.alignedRef[cR];
+      const rawTriplet =
+        bL && bM && bR && bL !== "-" && bM !== "-" && bR !== "-"
+          ? (bL + bM + bR).toUpperCase()
+          : reference.sequence.slice(leftBp, rightBp + 1).toUpperCase();
       if (rawTriplet.length !== 3) continue;
       const codingTriplet = isRev ? reverseComplement(rawTriplet, false) : rawTriplet;
       const aa = translateDna(codingTriplet)[0] ?? "?";

@@ -29,7 +29,10 @@ function mod(n: number, m: number): number {
 }
 
 function cleanDna(seq: string): string {
-  return seq.toUpperCase().replace(/U/g, "T").replace(/[^ACGTN]/g, "");
+  return seq
+    .toUpperCase()
+    .replace(/U/g, "T")
+    .replace(/[^ACGTRYSWKMBDHVN]/g, "");
 }
 
 export interface ReferenceAlignmentSampleInput {
