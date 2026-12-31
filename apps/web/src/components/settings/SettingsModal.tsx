@@ -43,6 +43,7 @@ import {
 } from "../../lib/file-export";
 import {
   FONT_PRESET_LIST,
+  getFeatureSwatchStyle,
   type SequenceBaseColorScheme,
   UI_SCALE_LIST,
 } from "../../canvas";
@@ -1769,7 +1770,10 @@ export const SettingsModal: React.FC = () => {
                               <div className="text-xs font-semibold flex items-center gap-1.5">
                                 <span
                                   className="w-2.5 h-2.5 rounded-full"
-                                  style={{ backgroundColor: f.color }}
+                                  style={getFeatureSwatchStyle(
+                                    f.color,
+                                    isDark ? "dark" : "light",
+                                  )}
                                 />
                                 <span>{f.name}</span>
                                 <span className={`text-[11px] font-mono ${mutedText}`}>

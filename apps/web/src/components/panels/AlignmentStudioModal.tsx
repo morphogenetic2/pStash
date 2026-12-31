@@ -49,7 +49,7 @@ import {
 } from "../../lib/alignment-samples";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import { useModalFocusTrap } from "../common";
-import { getPanelPalette } from "./panelTheme";
+import { getFeatureBarStyle, getPanelPalette } from "./panelTheme";
 
 export interface AlignmentStudioModalProps {
   isOpen: boolean;
@@ -564,16 +564,17 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
   }, [isOpen, isMaximized, activeSampleId, pickerOpen, viewMode]);
 
   // Fast, crisp horizontal mouse-wheel scrolling anywhere over the sequence area (Shift = turbo)
-  // Wheel up (deltaY < 0) advances right in the sequence; wheel down (deltaY > 0) goes back left.
+  // Set WHEEL_VERTICAL_SIGN to 1 for wheel-down = forward (right), or -1 for wheel-up = forward.
   useEffect(() => {
     if (!isOpen) return;
     const el = scrollContainerRef.current;
     if (!el) return;
+    const WHEEL_VERTICAL_SIGN = 1;
     const handleWheel = (e: WheelEvent) => {
       if (e.ctrlKey) return;
       if (el.scrollWidth <= el.clientWidth) return;
       const isHorizontal = Math.abs(e.deltaX) > Math.abs(e.deltaY);
-      const delta = isHorizontal ? e.deltaX : -e.deltaY;
+      const delta = isHorizontal ? e.deltaX : e.deltaY * WHEEL_VERTICAL_SIGN;
       if (delta === 0) return;
       e.preventDefault();
       const speed = e.shiftKey ? 8.0 : 3.8;
@@ -1548,6 +1549,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                         0.4,
                         ((fEnd - fStart) / ovSpan) * 100,
                       );
+                      const barStyle = getFeatureBarStyle(feat.color, theme);
                       return (
                         <button
                           key={feat.id}
@@ -1557,8 +1559,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                           style={{
                             left: `${leftPct}%`,
                             width: `${widthPct}%`,
-                            backgroundColor: `${feat.color}30`,
-                            borderColor: `${feat.color}99`,
+                            ...barStyle,
                           }}
                           className="absolute top-[2px] h-[17px] rounded-[3px] border px-1 flex items-center overflow-hidden text-[9.5px] font-sans font-semibold cursor-pointer hover:brightness-110"
                         >
@@ -2058,6 +2059,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                     ),
                                   )
                                 : width / 2;
+                            const barStyle = getFeatureBarStyle(feat.color, theme);
                             return (
                               <div
                                 key={feat.id}
@@ -2066,8 +2068,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   left: `${left}px`,
                                   top: `${feat.lane * 22}px`,
                                   width: `${width}px`,
-                                  backgroundColor: `${feat.color}30`,
-                                  borderColor: `${feat.color}AA`,
+                                  ...barStyle,
                                 }}
                                 className={`absolute h-[19px] rounded border flex items-center font-sans text-[10.5px] font-semibold ${
                                   isNarrow ? "overflow-visible z-10 px-1" : "overflow-hidden"
@@ -2380,6 +2381,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                     ),
                                   )
                                 : width / 2;
+                            const barStyle = getFeatureBarStyle(feat.color, theme);
                             return (
                               <div
                                 key={feat.id}
@@ -2388,8 +2390,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                                   left: `${left}px`,
                                   top: `${feat.lane * 22}px`,
                                   width: `${width}px`,
-                                  backgroundColor: `${feat.color}30`,
-                                  borderColor: `${feat.color}AA`,
+                                  ...barStyle,
                                 }}
                                 className={`absolute h-[19px] rounded border flex items-center font-sans text-[10.5px] font-semibold ${
                                   isNarrow ? "overflow-visible z-10 px-1" : "overflow-hidden"

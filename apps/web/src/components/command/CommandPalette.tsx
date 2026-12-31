@@ -38,6 +38,7 @@ import { useWorkbenchStore } from "../../store/workbench-store";
 import { createIntegrationTransport } from "../../lib/ai-client";
 import { runAutoAnnotateAsync } from "../../workers/useBioWorker";
 import { formatShortcut, useModalFocusTrap } from "../common";
+import { getFeatureSwatchStyle } from "../../canvas";
 
 export interface CommandPaletteProps {
   activeConstruct: Construct | null;
@@ -836,7 +837,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           icon: (
             <span
               className="w-3 h-3 rounded-full shrink-0"
-              style={{ backgroundColor: feat.color || "#6366F1" }}
+              style={getFeatureSwatchStyle(
+                feat.color,
+                isDark ? "dark" : "light",
+              )}
             />
           ),
           keywords: `${feat.name} ${feat.type} ${feat.notes ?? ""}`,

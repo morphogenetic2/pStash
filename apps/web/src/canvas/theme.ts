@@ -766,6 +766,23 @@ export function getContrastTextColor(hex: string): string {
   return contrastDark >= contrastWhite ? "#0F172A" : "#FFFFFF";
 }
 
+export const LIGHT_FEATURE_LUMINANCE_THRESHOLD = 0.72;
+export const DARK_FEATURE_LUMINANCE_THRESHOLD = 0.05;
+
+/**
+ * Returns true when a feature fill color blends into the active theme background
+ * (e.g. white/very-pale features in light mode, or near-black features in dark mode).
+ */
+export function isLowContrastFeatureColor(
+  fillHex: string,
+  mode: CanvasThemeMode,
+): boolean {
+  const lum = getRelativeLuminance(fillHex);
+  return mode === "light"
+    ? lum > LIGHT_FEATURE_LUMINANCE_THRESHOLD
+    : lum < DARK_FEATURE_LUMINANCE_THRESHOLD;
+}
+
 /**
  * Returns a default outline stroke color for feature shapes so white/pale features
  * remain clearly visible in light mode (and near-black features in dark mode).
@@ -776,9 +793,102 @@ export function getFeatureDefaultStroke(
 ): string {
   const lum = getRelativeLuminance(fillHex);
   if (mode === "light") {
-    return lum > 0.72 ? "#94A3B8" : "rgba(100, 116, 139, 0.35)";
+    return lum > LIGHT_FEATURE_LUMINANCE_THRESHOLD
+      ? "#94A3B8"
+      : "rgba(100, 116, 139, 0.35)";
   }
-  return lum < 0.05 ? "#64748B" : withAlpha(fillHex, 0.9);
+  return lum < DARK_FEATURE_LUMINANCE_THRESHOLD
+    ? "#64748B"
+    : withAlpha(fillHex, 0.9);
+}
+
+/**
+ * Global fill + border style for translucent HTML feature bars/ribbons
+ * (Alignment Studio feature tracks, minimap ribbon, etc.) so white/pale features
+ * get the same crisp light-grey outline in light mode (and slate outline for
+ * near-black features in dark mode).
+ */
+export function getFeatureBarStyle(
+  rawColor: string | undefined,
+  mode: CanvasThemeMode,
+): { backgroundColor: string; borderColor: string } {
+  const hex =
+    rawColor && HEX_COLOR_RE.test(rawColor.trim()) ? rawColor.trim() : "#6366F1";
+  if (mode === "light" && isLowContrastFeatureColor(hex, "light")) {
+    return {
+      backgroundColor: "#F8FAFC",
+      borderColor: "#94A3B8",
+    };
+  }
+  if (mode === "dark" && isLowContrastFeatureColor(hex, "dark")) {
+    return {
+      backgroundColor: "rgba(100, 116, 139, 0.22)",
+      borderColor: "#64748B",
+    };
+  }
+  return {
+    backgroundColor: withAlpha(hex, 0.19),
+    borderColor: withAlpha(hex, 0.67),
+  };
+}
+
+/**
+ * Global style for solid feature color dots/swatches across inspector lists,
+ * modals, ELN cards, and command palettes so white features remain visible
+ * against light surfaces.
+ */
+export function getFeatureSwatchStyle(
+  rawColor: string | undefined,
+  mode: CanvasThemeMode,
+  options?: { glow?: boolean },
+): { backgroundColor: string; boxShadow?: string } {
+  const hex =
+    rawColor && HEX_COLOR_RE.test(rawColor.trim()) ? rawColor.trim() : "#6366F1";
+  if (mode === "light" && isLowContrastFeatureColor(hex, "light")) {
+    return {
+      backgroundColor: hex,
+      boxShadow: "inset 0 0 0 1px #94A3B8",
+    };
+  }
+  if (mode === "dark" && isLowContrastFeatureColor(hex, "dark")) {
+    return {
+      backgroundColor: hex,
+      boxShadow: "inset 0 0 0 1px #64748B",
+    };
+  }
+  return {
+    backgroundColor: hex,
+    boxShadow:
+      options?.glow && mode === "dark"
+        ? `0 0 8px ${withAlpha(hex, 0.4)}`
+        : undefined,
+  };
+}
+
+/**
+ * Global tinted surface style for small feature type badges/chips.
+ */
+export function getFeatureBadgeSurfaceStyle(
+  rawColor: string | undefined,
+  mode: CanvasThemeMode,
+): { backgroundColor: string; boxShadow?: string } {
+  const hex =
+    rawColor && HEX_COLOR_RE.test(rawColor.trim()) ? rawColor.trim() : "#6366F1";
+  if (mode === "light" && isLowContrastFeatureColor(hex, "light")) {
+    return {
+      backgroundColor: "#F8FAFC",
+      boxShadow: "inset 0 0 0 1px #CBD5E1",
+    };
+  }
+  if (mode === "dark" && isLowContrastFeatureColor(hex, "dark")) {
+    return {
+      backgroundColor: "rgba(100, 116, 139, 0.22)",
+      boxShadow: "inset 0 0 0 1px rgba(100, 116, 139, 0.5)",
+    };
+  }
+  return {
+    backgroundColor: withAlpha(hex, mode === "dark" ? 0.14 : 0.1),
+  };
 }
 
 /**
@@ -1060,6 +1170,11 @@ export function drawCanvasTooltip(
     ctx.arc(cursorX + 4, titleY - 4, 4, 0, Math.PI * 2);
     ctx.fillStyle = accentColor;
     ctx.fill();
+    if (isLowContrastFeatureColor(accentColor, theme.mode)) {
+      ctx.strokeStyle = getFeatureDefaultStroke(accentColor, theme.mode);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
     cursorX += 13;
   }
 

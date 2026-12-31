@@ -1,5 +1,12 @@
 import { reverseComplement, type Construct, type Feature, type FeatureType } from "@pstash/bio-core";
 import { saveDataUrlFile, saveExportFile } from "../../lib/file-export";
+export {
+  getFeatureBadgeSurfaceStyle,
+  getFeatureBarStyle,
+  getFeatureDefaultStroke,
+  getFeatureSwatchStyle,
+  isLowContrastFeatureColor,
+} from "../../canvas/theme";
 
 export type PanelThemeMode = "dark" | "light";
 

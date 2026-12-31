@@ -3,7 +3,11 @@ import { createPortal } from "react-dom";
 import { Check, Search, Sparkles, X } from "lucide-react";
 import type { AnnotationHit, Feature } from "@pstash/bio-core";
 import { useModalFocusTrap } from "../common";
-import { getFeatureSpan, resolveFeatureColor } from "./panelTheme";
+import {
+  getFeatureSpan,
+  getFeatureSwatchStyle,
+  resolveFeatureColor,
+} from "./panelTheme";
 
 export interface AutoAnnotateModalProps {
   isOpen: boolean;
@@ -321,7 +325,10 @@ export const AutoAnnotateModal: React.FC<AutoAnnotateModalProps> = ({
                           <div className="flex items-center gap-2 min-w-0">
                             <span
                               className="w-2.5 h-2.5 rounded-xs shrink-0"
-                              style={{ backgroundColor: color }}
+                              style={getFeatureSwatchStyle(
+                                color,
+                                isDark ? "dark" : "light",
+                              )}
                             />
                             <span className="font-semibold truncate">
                               {feature.name}

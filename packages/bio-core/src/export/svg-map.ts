@@ -74,6 +74,38 @@ function resolveFeatureFillColor(
   return OKABE_ITO_PALETTE[(hash + index) % 7];
 }
 
+function hexRelativeLuminance(hex: string): number {
+  let clean = hex.replace("#", "").trim();
+  if (clean.length === 3) {
+    clean = clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2];
+  }
+  if (clean.length < 6) return 0.5;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return 0.5;
+  const toLinear = (c255: number) => {
+    const c = c255 / 255;
+    return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+}
+
+function resolveFeatureSvgStroke(
+  fillHex: string,
+  themeKey: SvgTheme,
+  fallbackBg: string,
+): string {
+  const lum = hexRelativeLuminance(fillHex);
+  if (themeKey !== "dark" && lum > 0.72) {
+    return "#94A3B8";
+  }
+  if (themeKey === "dark" && lum < 0.05) {
+    return "#64748B";
+  }
+  return fallbackBg;
+}
+
 function pxToMm(px: number): number {
   return Math.round(((px / 96) * 25.4) * 100) / 100;
 }
@@ -641,6 +673,7 @@ export function exportCircularMapSvg(
     const bpEnd = f.segments[f.segments.length - 1].end;
     const osiAttrs = buildFeatureOsiAttrs(f, idx, bpStart, bpEnd, usedFeatureIds);
 
+    const strokeColor = resolveFeatureSvgStroke(fill, themeKey, t.bg);
     if (fs.isCaret) {
       const tip = polarToCartesian(cx, cy, innerR, startAng);
       const outCenter = polarToCartesian(cx, cy, outerR, startAng);
@@ -654,12 +687,12 @@ export function exportCircularMapSvg(
       const caretPath = `M ${tip.x.toFixed(2)} ${tip.y.toFixed(2)} L ${leftX.toFixed(2)} ${leftY.toFixed(2)} L ${rightX.toFixed(2)} ${rightY.toFixed(2)} Z`;
 
       svg.push(
-        `    <path d="${caretPath}" data-caret="true" ${osiAttrs} fill="${escapeXml(fill)}" fill-opacity="0.92" stroke="${t.bg}" stroke-width="0.9"><title>${escapeXml(f.name)} (${fs.start}^${fs.start + 1})</title></path>`,
+        `    <path d="${caretPath}" data-caret="true" ${osiAttrs} fill="${escapeXml(fill)}" fill-opacity="0.92" stroke="${strokeColor}" stroke-width="0.9"><title>${escapeXml(f.name)} (${fs.start}^${fs.start + 1})</title></path>`,
       );
     } else {
       const pathD = buildCircularArrowPath(cx, cy, innerR, outerR, startAng, endAng, f.strand);
       svg.push(
-        `    <path d="${pathD}" ${osiAttrs} fill="${escapeXml(fill)}" fill-opacity="0.88" stroke="${t.bg}" stroke-width="0.9"><title>${escapeXml(f.name)} (${fs.start + 1}..${fs.end > seqLen ? fs.end - seqLen : fs.end})</title></path>`,
+        `    <path d="${pathD}" ${osiAttrs} fill="${escapeXml(fill)}" fill-opacity="0.88" stroke="${strokeColor}" stroke-width="0.9"><title>${escapeXml(f.name)} (${fs.start + 1}..${fs.end > seqLen ? fs.end - seqLen : fs.end})</title></path>`,
       );
     }
 
@@ -1004,11 +1037,15 @@ export function exportLinearMapSvg(
       : fi.wrappedPart
         ? `${fi.origStart + 1}..${fi.origEnd} (wraps origin)`
         : `${fi.start + 1}..${fi.end}`;
-    const insideTextFill = fill.toUpperCase() === "#F0E442" ? "#0F172A" : "#FFFFFF";
+    const insideTextFill =
+      fill.toUpperCase() === "#F0E442" || hexRelativeLuminance(fill) > 0.45
+        ? "#0F172A"
+        : "#FFFFFF";
+    const strokeColor = resolveFeatureSvgStroke(fill, themeKey, t.bg);
 
     svg.push(
       `    <g class="feature-item" ${osiAttrs}>`,
-      `      <polygon points="${points}" fill="${escapeXml(fill)}" fill-opacity="0.88" stroke="${t.bg}" stroke-width="0.8"><title>${escapeXml(label)} (${titleCoords})</title></polygon>`,
+      `      <polygon points="${points}" fill="${escapeXml(fill)}" fill-opacity="0.88" stroke="${strokeColor}" stroke-width="0.8"><title>${escapeXml(label)} (${titleCoords})</title></polygon>`,
     );
 
     if (fitsInside) {

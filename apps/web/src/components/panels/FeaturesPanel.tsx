@@ -39,7 +39,9 @@ import {
   FEATURE_SWATCHES,
   JEWEL_FEATURE_COLORS,
   copyToClipboard,
+  getFeatureBadgeSurfaceStyle,
   getFeatureSpan,
+  getFeatureSwatchStyle,
   getPanelPalette,
   resolveFeatureBadgeTextColor,
   resolveFeatureColor,
@@ -1005,10 +1007,9 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
                 {/* Jewel color dot */}
                 <span
                   className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full shadow-xs"
-                  style={{
-                    backgroundColor: color,
-                    boxShadow: p.isDark ? `0 0 8px ${color}66` : undefined,
-                  }}
+                  style={getFeatureSwatchStyle(color, p.isDark ? "dark" : "light", {
+                    glow: true,
+                  })}
                 />
 
                 <div className="min-w-0 flex-1">
@@ -1019,7 +1020,10 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
                     <span
                       className="shrink-0 rounded px-1.5 py-0.5 text-[11px] leading-none font-semibold"
                       style={{
-                        backgroundColor: `${color}${p.isDark ? "24" : "18"}`,
+                        ...getFeatureBadgeSurfaceStyle(
+                          color,
+                          p.isDark ? "dark" : "light",
+                        ),
                         color: badgeTextColor,
                       }}
                     >

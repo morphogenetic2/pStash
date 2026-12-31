@@ -40,6 +40,7 @@ import {
   AgaroseGelCanvas,
   CircularMapCanvas,
   LinearMapCanvas,
+  getFeatureSwatchStyle,
   type FontPreset,
 } from "../../canvas";
 import { VerificationStatusIcon } from "../common";
@@ -379,7 +380,10 @@ export const LiveBioEmbedBlock: React.FC<LiveBioEmbedBlockProps> = ({
               >
                 <span
                   className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ backgroundColor: feat.color || "#6366F1" }}
+                  style={getFeatureSwatchStyle(
+                    feat.color,
+                    t.isDark ? "dark" : "light",
+                  )}
                 />
                 <span className="truncate max-w-[120px]">{feat.name}</span>
               </span>

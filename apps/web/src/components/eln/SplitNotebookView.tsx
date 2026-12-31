@@ -53,7 +53,7 @@ import {
   type Construct,
 } from "@pstash/bio-core";
 import type { RegistryEntity } from "@pstash/lims-core";
-import { CircularMapCanvas, LinearMapCanvas } from "../../canvas";
+import { CircularMapCanvas, LinearMapCanvas, getFeatureSwatchStyle } from "../../canvas";
 import { createIntegrationTransport } from "../../lib/ai-client";
 import { OFFLINE_MESSAGE, isStrictOffline, useStrictOffline } from "../../lib/offline";
 import { useWorkbenchStore } from "../../store/workbench-store";
@@ -2379,7 +2379,10 @@ export const SplitNotebookView: React.FC<SplitNotebookViewProps> = ({
                       >
                         <span
                           className="h-2 w-2 rounded-full"
-                          style={{ backgroundColor: f.color || "#6366F1" }}
+                          style={getFeatureSwatchStyle(
+                            f.color,
+                            t.isDark ? "dark" : "light",
+                          )}
                         />
                         <span className="max-w-[130px] truncate">{f.name}</span>
                       </span>

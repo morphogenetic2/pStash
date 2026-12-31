@@ -35,6 +35,7 @@ import {
   downloadTextFile,
   extractFeatureExonDna,
   getFeatureSpan,
+  getFeatureSwatchStyle,
   resolveFeatureColor,
 } from "../panels/panelTheme";
 
@@ -615,7 +616,7 @@ export const ReadOnlyEmbedViewer: React.FC<ReadOnlyEmbedViewerProps> = ({
                     >
                       <span
                         className="w-2.5 h-2.5 rounded-xs mt-1 shrink-0"
-                        style={{ backgroundColor: color }}
+                        style={getFeatureSwatchStyle(color, "dark")}
                         aria-hidden="true"
                       />
                       <div className="flex-1 min-w-0">

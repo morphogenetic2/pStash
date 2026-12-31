@@ -45,7 +45,11 @@ import {
   getCanvasFonts,
   getCanvasTheme,
   getContrastTextColor,
+  getFeatureBadgeSurfaceStyle,
+  getFeatureBarStyle,
   getFeatureColor,
+  getFeatureDefaultStroke,
+  getFeatureSwatchStyle,
   getRelativeLuminance,
   hexToRgb,
   truncateTextWithEllipsis,
@@ -779,5 +783,27 @@ describe("LOD culling, hit-testing, and sequence helpers", () => {
     );
     expect(capped.laneCount).toBeLessThanOrEqual(2);
     expect(capped.items.every((x) => x.lane < 2)).toBe(true);
+  });
+
+  it("applies light-grey outline globally to white/pale features in light mode (and slate outline to near-black in dark mode)", () => {
+    expect(getFeatureDefaultStroke("#FFFFFF", "light")).toBe("#94A3B8");
+    expect(getFeatureBarStyle("#FFFFFF", "light")).toEqual({
+      backgroundColor: "#F8FAFC",
+      borderColor: "#94A3B8",
+    });
+    expect(getFeatureBarStyle("#fff", "light").borderColor).toBe("#94A3B8");
+    expect(getFeatureSwatchStyle("#FFFFFF", "light")).toEqual({
+      backgroundColor: "#FFFFFF",
+      boxShadow: "inset 0 0 0 1px #94A3B8",
+    });
+    expect(getFeatureBadgeSurfaceStyle("#FFFFFF", "light").boxShadow).toContain("#CBD5E1");
+
+    // Normal colored features keep their tinted fill and colored border
+    expect(getFeatureBarStyle("#10B981", "light").borderColor).toBe("rgba(16, 185, 129, 0.670)");
+    expect(getFeatureSwatchStyle("#10B981", "light").boxShadow).toBeUndefined();
+
+    // Near-black features in dark mode also get a visible slate outline
+    expect(getFeatureBarStyle("#050505", "dark").borderColor).toBe("#64748B");
+    expect(getFeatureSwatchStyle("#050505", "dark").boxShadow).toContain("#64748B");
   });
 });
