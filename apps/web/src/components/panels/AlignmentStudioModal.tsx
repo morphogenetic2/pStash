@@ -246,11 +246,37 @@ function packProjectedFeatureLanes(
 }
 
 /**
- * Computes Reference & Sample amino-acid codon pills for visible columns across all coding features.
- * Sample codons are translated in-frame with each reference CDS starting from its first aligned base,
- * so both missense SNPs and frameshift indels show exact downstream AA divergence!
+ * Resolves a triplet's 3 alignment columns into a display pill span `[colStart, colSpan]`.
+ * - Normal contiguous codons (cMax - cMin <= 12) span `[cMin, cMax]`.
+ * - Codons split across an exon-intron boundary or circular origin wrap (cMax - cMin > 12)
+ *   anchor cleanly on whichever contiguous pair of bases sits together (majority 2-base side)
+ *   so pills never stretch across thousands of bases.
  */
-function buildVisibleCodonPills(
+function resolveTripletPillSpan(
+  c0: number,
+  c1: number,
+  c2: number,
+): { colStart: number; colSpan: number } | null {
+  const cols = [c0, c1, c2].sort((a, b) => a - b);
+  if (cols[2] - cols[0] <= 12) {
+    return { colStart: cols[0], colSpan: Math.max(3, cols[2] - cols[0] + 1) };
+  }
+  if (cols[1] - cols[0] <= 6) {
+    return { colStart: cols[0], colSpan: Math.max(2, cols[1] - cols[0] + 1) };
+  }
+  if (cols[2] - cols[1] <= 6) {
+    return { colStart: cols[1], colSpan: Math.max(2, cols[2] - cols[1] + 1) };
+  }
+  return null;
+}
+
+/**
+ * Computes Reference & Sample amino-acid codon pills for visible columns across all coding features,
+ * including multi-exon spliced CDSs and circular origin-wrapping CDSs (`seg.start > seg.end`).
+ * Sample codons are translated in-frame with each reference CDS starting from its first aligned base,
+ * so both missense SNPs and frameshift indels show exact downstream AA divergence.
+ */
+export function buildVisibleCodonPills(
   reference: Construct,
   aln: ReferenceAlignmentResult,
   visStartCol: number,
@@ -269,62 +295,105 @@ function buildVisibleCodonPills(
   );
   if (codingFeats.length === 0) return { refPills, samplePills };
 
+  const isCircular = reference.topology === "circular";
   const seenRefCol = new Set<number>();
 
   for (const feat of codingFeats) {
-    const seg = feat.segments[0];
-    if (!seg || seg.start >= seg.end) continue;
-    const fStart = Math.max(0, seg.start);
-    const fEnd = Math.min(refLen, seg.end);
-    const featLen = fEnd - fStart;
-    if (featLen < 3) continue;
+    // Expand all feature segments into ordered linear genomic intervals [start, end)
+    // (splitting circular origin-wrapping segments `start > end` into tail [start, refLen) + head [0, end)).
+    const linearSpans: Array<{ start: number; end: number }> = [];
+    for (const seg of feat.segments) {
+      if (!seg) continue;
+      if (seg.start < seg.end) {
+        const s = Math.max(0, Math.min(refLen, seg.start));
+        const e = Math.max(0, Math.min(refLen, seg.end));
+        if (e > s) linearSpans.push({ start: s, end: e });
+      } else if (seg.start > seg.end && isCircular) {
+        const s = Math.max(0, Math.min(refLen, seg.start));
+        const e = Math.max(0, Math.min(refLen, seg.end));
+        if (refLen > s) linearSpans.push({ start: s, end: refLen });
+        if (e > 0) linearSpans.push({ start: 0, end: e });
+      }
+    }
+    if (linearSpans.length === 0) continue;
 
-    const featColStart = aln.refPosToCol[fStart] ?? 0;
-    const featColEnd = (aln.refPosToCol[Math.max(fStart, fEnd - 1)] ?? featColStart) + 1;
-    if (featColEnd <= visStartCol || featColStart >= visEndCol) continue;
+    // Fast visibility culling: skip feature only if NONE of its exon column spans intersect [visStartCol, visEndCol)
+    const spanColRanges: Array<{ colStart: number; colEnd: number }> = [];
+    let anySpanVisible = false;
+    let totalBases = 0;
+    for (const sp of linearSpans) {
+      totalBases += sp.end - sp.start;
+      const cStart = aln.refPosToCol[sp.start] ?? 0;
+      const cEnd = (aln.refPosToCol[Math.max(sp.start, sp.end - 1)] ?? cStart) + 1;
+      spanColRanges.push({ colStart: cStart, colEnd: cEnd });
+      if (cEnd > visStartCol && cStart < visEndCol) {
+        anySpanVisible = true;
+      }
+    }
+    if (totalBases < 3 || !anySpanVisible) continue;
 
     const isRev = feat.strand === -1;
+    const translTable = feat.translationTable ?? 1;
+
+    // Build exact 5'->3' coding reference bp indices across all exons / origin wrap
+    const fwdRefPositions: number[] = [];
+    for (const sp of linearSpans) {
+      for (let bp = sp.start; bp < sp.end; bp++) {
+        fwdRefPositions.push(bp);
+      }
+    }
+    const codingRefPositions = isRev ? fwdRefPositions.reverse() : fwdRefPositions;
 
     // 1. Reference codons in visible range (exact 3-base mapping onto gapped columns)
     const refTriplets: Array<{ aaIndex: number; colStart: number; colSpan: number; aa: string }> = [];
-    const totalCodons = Math.floor(featLen / 3);
+    const totalCodons = Math.floor(codingRefPositions.length / 3);
     for (let ci = 0; ci < totalCodons; ci++) {
-      const bp0 = isRev ? fEnd - 1 - ci * 3 : fStart + ci * 3;
-      const bp2 = isRev ? bp0 - 2 : bp0 + 2;
-      const leftBp = Math.min(bp0, bp2);
-      const rightBp = Math.max(bp0, bp2);
-      const cL = aln.refPosToCol[leftBp];
-      const cM = aln.refPosToCol[leftBp + 1];
-      const cR = aln.refPosToCol[rightBp];
-      if (cL === undefined || cM === undefined || cR === undefined) continue;
-      if (cR + 1 < visStartCol || cL > visEndCol) continue;
-      if (seenRefCol.has(cL)) continue;
-      seenRefCol.add(cL);
+      const bp0 = codingRefPositions[ci * 3];
+      const bp1 = codingRefPositions[ci * 3 + 1];
+      const bp2 = codingRefPositions[ci * 3 + 2];
+      const c0 = aln.refPosToCol[bp0];
+      const c1 = aln.refPosToCol[bp1];
+      const c2 = aln.refPosToCol[bp2];
+      if (c0 === undefined || c1 === undefined || c2 === undefined) continue;
 
-      const bL = aln.alignedRef[cL];
-      const bM = aln.alignedRef[cM];
-      const bR = aln.alignedRef[cR];
-      const rawTriplet =
-        bL && bM && bR && bL !== "-" && bM !== "-" && bR !== "-"
-          ? (bL + bM + bR).toUpperCase()
-          : reference.sequence.slice(leftBp, rightBp + 1).toUpperCase();
-      if (rawTriplet.length !== 3) continue;
-      const codingTriplet = isRev ? reverseComplement(rawTriplet, false) : rawTriplet;
-      const aa = translateDna(codingTriplet)[0] ?? "?";
+      const pillSpan = resolveTripletPillSpan(c0, c1, c2);
+      if (!pillSpan) continue;
+      if (pillSpan.colStart + pillSpan.colSpan < visStartCol || pillSpan.colStart > visEndCol) {
+        continue;
+      }
+      if (seenRefCol.has(pillSpan.colStart)) continue;
+      seenRefCol.add(pillSpan.colStart);
+
+      const readRefBase = (col: number, bp: number): string => {
+        const ch = aln.alignedRef[col];
+        return ch && ch !== "-"
+          ? ch.toUpperCase()
+          : (reference.sequence[bp] ?? "N").toUpperCase();
+      };
+      const b0 = readRefBase(c0, bp0);
+      const b1 = readRefBase(c1, bp1);
+      const b2 = readRefBase(c2, bp2);
+      // Forward strand: b0+b1+b2 is 5'->3'. Reverse strand: bp0>bp1>bp2 so b2+b1+b0 is top-strand 5'->3', whose RC is 5'->3' coding!
+      const codingTriplet = isRev
+        ? reverseComplement(b2 + b1 + b0, false)
+        : b0 + b1 + b2;
+      const aa = translateDna(codingTriplet, { table: translTable })[0] ?? "?";
       refTriplets.push({
         aaIndex: ci + 1,
-        colStart: cL,
-        colSpan: Math.max(3, cR - cL + 1),
+        colStart: pillSpan.colStart,
+        colSpan: pillSpan.colSpan,
         aa,
       });
     }
 
-    // 2. Sample codons across the CDS column span (gapped-aware so frameshifts visibly scramble AA!)
+    // 2. Sample codons across all exon / wrapped column spans (gapped-aware so frameshifts visibly scramble AA!)
     const sampleBasesWithCol: Array<{ base: string; col: number }> = [];
-    for (let c = featColStart; c < featColEnd && c < aln.totalColumns; c++) {
-      const ch = aln.alignedSample[c];
-      if (ch !== "-" && ch !== " ") {
-        sampleBasesWithCol.push({ base: ch, col: c });
+    for (const range of spanColRanges) {
+      for (let c = range.colStart; c < range.colEnd && c < aln.totalColumns; c++) {
+        const ch = aln.alignedSample[c];
+        if (ch !== "-" && ch !== " ") {
+          sampleBasesWithCol.push({ base: ch, col: c });
+        }
       }
     }
 
@@ -348,26 +417,26 @@ function buildVisibleCodonPills(
 
     const sampleCodonCount = Math.floor(orderedSample.length / 3);
     for (let ci = 0; ci < sampleCodonCount; ci++) {
-      const b0 = orderedSample[ci * 3];
-      const b1 = orderedSample[ci * 3 + 1];
-      const b2 = orderedSample[ci * 3 + 2];
-      const cMin = Math.min(b0.col, b1.col, b2.col);
-      const cMax = Math.max(b0.col, b1.col, b2.col);
-      if (cMax + 1 < visStartCol || cMin > visEndCol) continue;
-      // Avoid giant pills spanning a huge 500bp deletion
-      if (cMax - cMin > 12) continue;
+      const s0 = orderedSample[ci * 3];
+      const s1 = orderedSample[ci * 3 + 1];
+      const s2 = orderedSample[ci * 3 + 2];
+      const pillSpan = resolveTripletPillSpan(s0.col, s1.col, s2.col);
+      if (!pillSpan) continue;
+      if (pillSpan.colStart + pillSpan.colSpan < visStartCol || pillSpan.colStart > visEndCol) {
+        continue;
+      }
 
       const triplet = isRev
-        ? reverseComplement(b2.base + b1.base + b0.base, false)
-        : b0.base + b1.base + b2.base;
-      const aa = translateDna(triplet)[0] ?? "?";
-      const refAa = refAaByCol.get(cMin);
+        ? reverseComplement(s2.base + s1.base + s0.base, false)
+        : s0.base + s1.base + s2.base;
+      const aa = translateDna(triplet, { table: translTable })[0] ?? "?";
+      const refAa = refAaByCol.get(pillSpan.colStart);
       const changed = refAa !== undefined && refAa !== aa;
 
       samplePills.push({
         key: `s-${feat.id}-${ci}`,
-        colStart: cMin,
-        colSpan: Math.max(3, cMax - cMin + 1),
+        colStart: pillSpan.colStart,
+        colSpan: pillSpan.colSpan,
         aa,
         aaIndex: ci + 1,
         changed,
@@ -644,9 +713,36 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
     };
   }, [isResizingDiffDrawer]);
 
-  // Compute reference-anchored alignments for all loaded samples (memoized per sample+reference)
+  // Per-sample alignment cache: adding/removing 1 clone never recomputes already-aligned samples
+  const alignmentCacheRef = useRef<{
+    reference: Construct | null;
+    bySampleId: Map<
+      string,
+      { sample: ReferenceAlignmentSampleInput; result: ReferenceAlignmentResult }
+    >;
+  }>({ reference: null, bySampleId: new Map() });
+
   const results = useMemo<ReferenceAlignmentResult[]>(() => {
-    return samples.map((s) => alignSampleToReference(reference, s));
+    const cache = alignmentCacheRef.current;
+    if (cache.reference !== reference) {
+      cache.bySampleId.clear();
+      cache.reference = reference;
+    }
+    const activeIds = new Set(samples.map((s) => s.id));
+    for (const id of cache.bySampleId.keys()) {
+      if (!activeIds.has(id)) {
+        cache.bySampleId.delete(id);
+      }
+    }
+    return samples.map((s) => {
+      const hit = cache.bySampleId.get(s.id);
+      if (hit && hit.sample === s) {
+        return hit.result;
+      }
+      const computed = alignSampleToReference(reference, s);
+      cache.bySampleId.set(s.id, { sample: s, result: computed });
+      return computed;
+    });
   }, [reference, samples]);
 
   const activeResult = useMemo<ReferenceAlignmentResult | null>(() => {

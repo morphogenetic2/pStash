@@ -26,16 +26,6 @@ const _textDecoder =
   typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8", { fatal: false }) : null;
 const _utf8FatalDecoder =
   typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8", { fatal: true }) : null;
-const _win1252Decoder =
-  typeof TextDecoder !== "undefined"
-    ? (() => {
-        try {
-          return new TextDecoder("windows-1252");
-        } catch {
-          return null;
-        }
-      })()
-    : null;
 
 /** Encode a JS string into UTF-8 bytes without Node dependencies. */
 export function encodeUtf8(str: string): Uint8Array {
@@ -105,6 +95,25 @@ export function decodeUtf8(bytes: Uint8Array): string {
     } else {
       out += "\uFFFD";
     }
+  }
+  return out;
+}
+
+/** WHATWG Windows-1252 mapping for bytes 0x80..0x9F (all other bytes match ISO-8859-1). */
+const WIN1252_80_9F: readonly number[] = [
+  0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+  0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008d, 0x017d, 0x008f,
+  0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014,
+  0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
+];
+
+/** Pure-TS Windows-1252 decoder (works identically in Node small-icu, browsers, and Workers). */
+export function decodeWindows1252(bytes: Uint8Array, start = 0, end = bytes.length): string {
+  let out = "";
+  const clampedEnd = Math.min(end, bytes.length);
+  for (let i = start; i < clampedEnd; i++) {
+    const b = bytes[i];
+    out += String.fromCharCode(b >= 0x80 && b <= 0x9f ? WIN1252_80_9F[b - 0x80] : b);
   }
   return out;
 }
@@ -186,10 +195,10 @@ export function toText(input: Uint8Array | ArrayBuffer | string): string {
       try {
         str = _utf8FatalDecoder.decode(bytes);
       } catch {
-        str = _win1252Decoder ? _win1252Decoder.decode(bytes) : decodeLatin1(bytes);
+        str = decodeWindows1252(bytes);
       }
     } else {
-      str = decodeUtf8StrictFallback(bytes) ?? decodeLatin1(bytes);
+      str = decodeUtf8StrictFallback(bytes) ?? decodeWindows1252(bytes);
     }
   }
   return str.charCodeAt(0) === 0xfeff ? str.slice(1) : str;

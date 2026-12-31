@@ -522,7 +522,6 @@ export function computeCdsRowCodons(
     }
   }
 
-  codons.sort((a, b) => a.startBp - b.startBp);
   return codons;
 }
 

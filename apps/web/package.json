@@ -42,6 +42,7 @@
     "build": "vite build",
     "build:ios-module": "node scripts/build-ios-module.mjs",
     "preview": "vite preview",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   }
 }
