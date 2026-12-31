@@ -59,6 +59,7 @@ import { dispatchStudioHandoff } from "../../lib/osi-handoff";
 import { formatPlatformLabel, openReleaseDownload } from "../../lib/update-checker";
 import { OsiMobileTitleBar } from "./OsiMobileTitleBar";
 import { SaveToFolderModal } from "../vault/SaveToFolderModal";
+import { setConstructDragData } from "../../lib/internal-dnd";
 import {
   EXPORT_ITEMS,
   LinearDnaIcon,
@@ -505,6 +506,11 @@ export const TitleBar: React.FC = () => {
             return (
               <div
                 key={construct.id}
+                draggable={!isRenaming}
+                onDragStart={(e) => {
+                  if (isRenaming) return;
+                  setConstructDragData(e.dataTransfer, construct.id, construct.name);
+                }}
                 onMouseDown={(e) => {
                   if (e.button === 1) e.preventDefault();
                 }}
@@ -603,7 +609,7 @@ export const TitleBar: React.FC = () => {
                         setRenameDraft(construct.name);
                       }
                     }}
-                    title={`${construct.name} · Double-click to rename · Right-click for actions`}
+                    title={`${construct.name} · Drag to a folder to save · Double-click to rename · Right-click for actions`}
                     className="flex items-center gap-1.5 h-full pl-2 pr-1 min-w-0 cursor-pointer"
                   >
                     {construct.topology === "circular" ? (

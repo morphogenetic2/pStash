@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   ChevronDown,
@@ -25,7 +25,11 @@ import {
   filterDiskVaultTree,
   getActiveDiskVaultAdapter,
 } from "../../lib/disk-vault";
-import { setDiskFileDragData } from "../../lib/internal-dnd";
+import {
+  extractDroppedConstructId,
+  hasConstructDrag,
+  setDiskFileDragData,
+} from "../../lib/internal-dnd";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import { ConfirmModal, ContextMenu, type ContextMenuItem } from "../common";
 import { getRailTheme } from "./themeClasses";
@@ -129,13 +133,61 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
   const [pendingBenchPath, setPendingBenchPath] = useState<string | null>(null);
   const [saveModalTarget, setSaveModalTarget] = useState<{
     open: boolean;
+    constructId: string | null;
     initialFolder: string;
-  }>({ open: false, initialFolder: "" });
+  }>({ open: false, constructId: null, initialFolder: "" });
+  const [dragOverFolderPath, setDragOverFolderPath] = useState<string | null>(null);
+  const hoverExpandTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
     entry: DiskVaultEntry;
   } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (hoverExpandTimerRef.current) clearTimeout(hoverExpandTimerRef.current);
+    };
+  }, []);
+
+  const clearHoverExpandTimer = () => {
+    if (hoverExpandTimerRef.current) {
+      clearTimeout(hoverExpandTimerRef.current);
+      hoverExpandTimerRef.current = null;
+    }
+  };
+
+  const scheduleHoverExpand = (dirRelPath: string) => {
+    clearHoverExpandTimer();
+    if (!dirRelPath || expandedDirs[dirRelPath]) return;
+    hoverExpandTimerRef.current = setTimeout(() => {
+      setExpandedDirs((prev) => ({ ...prev, [dirRelPath]: true }));
+      hoverExpandTimerRef.current = null;
+    }, 650);
+  };
+
+  const handleDropConstructOnFolder = (
+    e: React.DragEvent,
+    targetFolderRelPath: string,
+  ) => {
+    if (!hasConstructDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearHoverExpandTimer();
+    setDragOverFolderPath(null);
+    const constructId = extractDroppedConstructId(e.dataTransfer);
+    if (!constructId) return;
+    const target = constructs.find((c) => c.id === constructId);
+    if (!target) return;
+    if (targetFolderRelPath) {
+      setExpandedDirs((prev) => ({ ...prev, [targetFolderRelPath]: true }));
+    }
+    setSaveModalTarget({
+      open: true,
+      constructId: target.id,
+      initialFolder: targetFolderRelPath,
+    });
+  };
 
   const activeConstruct = useMemo(
     () => constructs.find((c) => c.id === activeConstructId) ?? null,
@@ -268,7 +320,11 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           label: `Save "${activeConstruct.name}" Here...`,
           icon: <Save className="w-3.5 h-3.5" />,
           onSelect: () => {
-            setSaveModalTarget({ open: true, initialFolder: entry.relPath });
+            setSaveModalTarget({
+              open: true,
+              constructId: activeConstruct.id,
+              initialFolder: entry.relPath,
+            });
           },
         });
       }
@@ -440,18 +496,41 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
         newFolderParent === node.relPath;
       const childCount = countConstructFilesInTree(node.children ?? []);
 
+      const isDropTarget = dragOverFolderPath === node.relPath;
+
       return (
         <div key={node.relPath}>
           <div
             style={{ paddingLeft: `${padLeft}px` }}
+            onDragOver={(e) => {
+              if (!hasConstructDrag(e.dataTransfer)) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = "copy";
+              if (dragOverFolderPath !== node.relPath) {
+                setDragOverFolderPath(node.relPath);
+                scheduleHoverExpand(node.relPath);
+              }
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                clearHoverExpandTimer();
+                setDragOverFolderPath((cur) => (cur === node.relPath ? null : cur));
+              }
+            }}
+            onDrop={(e) => handleDropConstructOnFolder(e, node.relPath)}
             onContextMenu={(e) => {
               e.preventDefault();
               setContextMenu({ x: e.clientX, y: e.clientY, entry: node });
             }}
             className={`group pr-1.5 py-1 rounded-md flex items-center gap-1.5 text-xs font-medium transition-colors ${
-              t.isDark
-                ? "text-slate-200 hover:bg-white/[0.05]"
-                : "text-slate-800 hover:bg-slate-100"
+              isDropTarget
+                ? t.isDark
+                  ? "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400"
+                  : "bg-emerald-50 text-emerald-900 ring-1 ring-emerald-500"
+                : t.isDark
+                  ? "text-slate-200 hover:bg-white/[0.05]"
+                  : "text-slate-800 hover:bg-slate-100"
             }`}
           >
             {isRenaming ? (
@@ -506,13 +585,19 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
                     />
                   )}
                   <span className="truncate flex-1">{node.name}</span>
-                  <span
-                    className={`text-[10px] font-mono shrink-0 ${
-                      t.isDark ? "text-slate-500" : "text-slate-400"
-                    }`}
-                  >
-                    {childCount}
-                  </span>
+                  {isDropTarget ? (
+                    <span className="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[9.5px] font-semibold shrink-0">
+                      Save here
+                    </span>
+                  ) : (
+                    <span
+                      className={`text-[10px] font-mono shrink-0 ${
+                        t.isDark ? "text-slate-500" : "text-slate-400"
+                      }`}
+                    >
+                      {childCount}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -599,6 +684,10 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           ? "pstash"
           : (node.ext ?? "");
 
+    const parentFolder = node.relPath.includes("/")
+      ? node.relPath.slice(0, node.relPath.lastIndexOf("/"))
+      : "";
+
     return (
       <div
         key={node.relPath}
@@ -607,6 +696,17 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
           if (isRenaming || node.isBenchFile) return;
           setDiskFileDragData(e.dataTransfer, node.relPath, node.name);
         }}
+        onDragOver={(e) => {
+          if (!hasConstructDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "copy";
+          if (dragOverFolderPath !== parentFolder) {
+            clearHoverExpandTimer();
+            setDragOverFolderPath(parentFolder);
+          }
+        }}
+        onDrop={(e) => handleDropConstructOnFolder(e, parentFolder)}
         style={{ paddingLeft: `${padLeft + 6}px` }}
         onContextMenu={(e) => {
           e.preventDefault();
@@ -758,8 +858,32 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      {/* Connected Folder Header */}
-      <div className={`shrink-0 px-3 py-2 border-b space-y-2 ${t.borderSubtle}`}>
+      {/* Connected Folder Header (also a drop target for saving into folder root) */}
+      <div
+        onDragOver={(e) => {
+          if (!hasConstructDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = "copy";
+          if (dragOverFolderPath !== "") {
+            clearHoverExpandTimer();
+            setDragOverFolderPath("");
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            setDragOverFolderPath((cur) => (cur === "" ? null : cur));
+          }
+        }}
+        onDrop={(e) => handleDropConstructOnFolder(e, "")}
+        className={`shrink-0 px-3 py-2 border-b space-y-2 transition-colors ${t.borderSubtle} ${
+          dragOverFolderPath === ""
+            ? t.isDark
+              ? "bg-emerald-500/15 ring-1 ring-inset ring-emerald-400/60"
+              : "bg-emerald-50 ring-1 ring-inset ring-emerald-400"
+            : ""
+        }`}
+      >
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <FolderOpen
@@ -931,7 +1055,13 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
         {activeIsUnfiled && activeConstruct && (
           <button
             type="button"
-            onClick={() => setSaveModalTarget({ open: true, initialFolder: "" })}
+            onClick={() =>
+              setSaveModalTarget({
+                open: true,
+                constructId: activeConstruct.id,
+                initialFolder: "",
+              })
+            }
             className={`w-full rounded-lg border px-2.5 py-1.5 text-[11px] font-medium flex items-center justify-between gap-2 transition-colors cursor-pointer ${
               t.isDark
                 ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-200 hover:bg-emerald-500/20"
@@ -973,8 +1103,32 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
         </div>
       </div>
 
-      {/* Scrollable Collapsible Project Folder Tree */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-0.5">
+      {/* Scrollable Collapsible Project Folder Tree (drop on empty area saves to folder root) */}
+      <div
+        onDragOver={(e) => {
+          if (!hasConstructDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+          if (dragOverFolderPath !== "") {
+            clearHoverExpandTimer();
+            setDragOverFolderPath("");
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            clearHoverExpandTimer();
+            setDragOverFolderPath(null);
+          }
+        }}
+        onDrop={(e) => handleDropConstructOnFolder(e, "")}
+        className={`flex-1 min-h-0 overflow-y-auto px-2 py-2 space-y-0.5 transition-colors ${
+          dragOverFolderPath === ""
+            ? t.isDark
+              ? "bg-emerald-500/[0.06] ring-1 ring-inset ring-emerald-400/40"
+              : "bg-emerald-50/60 ring-1 ring-inset ring-emerald-300"
+            : ""
+        }`}
+      >
         {filteredTree.length === 0 ? (
           <div className={`px-3 py-6 text-center text-xs ${t.textMuted}`}>
             {query
@@ -1051,10 +1205,16 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
       {/* Save Construct to Project Subfolder Modal */}
       <SaveToFolderModal
         isOpen={saveModalTarget.open}
-        construct={activeConstruct}
+        construct={
+          (saveModalTarget.constructId
+            ? constructs.find((c) => c.id === saveModalTarget.constructId)
+            : null) ?? activeConstruct
+        }
         initialFolderRelPath={saveModalTarget.initialFolder}
         isDark={t.isDark}
-        onClose={() => setSaveModalTarget({ open: false, initialFolder: "" })}
+        onClose={() =>
+          setSaveModalTarget({ open: false, constructId: null, initialFolder: "" })
+        }
       />
     </div>
   );

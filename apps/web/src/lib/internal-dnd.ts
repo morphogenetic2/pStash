@@ -52,6 +52,25 @@ export function hasInternalSequenceDrag(dt: DataTransfer | null): boolean {
   );
 }
 
+export function hasConstructDrag(dt: DataTransfer | null): boolean {
+  if (!dt) return false;
+  return Array.from(dt.types ?? []).includes(PSTASH_CONSTRUCT_MIME);
+}
+
+export function extractDroppedConstructId(dt: DataTransfer | null): string | null {
+  if (!dt) return null;
+  const raw = dt.getData(PSTASH_CONSTRUCT_MIME);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<ConstructDragPayload>;
+    return typeof parsed.constructId === "string" && parsed.constructId.length > 0
+      ? parsed.constructId
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Resolves a drop event's DataTransfer into standard `File[]`, supporting:
  * 1. Disk Folder Tree file drags (`PSTASH_DISK_FILE_MIME` -> reads raw bytes via active DiskVaultAdapter)

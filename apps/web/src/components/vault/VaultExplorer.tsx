@@ -47,7 +47,10 @@ import {
   parseBenchSession,
   serializeBenchSession,
 } from "../../lib/bench-session";
-import { setConstructDragData } from "../../lib/internal-dnd";
+import {
+  hasConstructDrag,
+  setConstructDragData,
+} from "../../lib/internal-dnd";
 import { useWorkbenchStore } from "../../store/workbench-store";
 import {
   ConfirmModal,
@@ -397,6 +400,7 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   );
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasConstructDrag(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current += 1;
@@ -406,12 +410,14 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   };
 
   const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasConstructDrag(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "copy";
   };
 
   const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasConstructDrag(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
@@ -505,6 +511,7 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (hasConstructDrag(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = 0;
@@ -731,6 +738,16 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
             <button
               type="button"
               onClick={() => setVaultViewMode("folder")}
+              onDragEnter={(e) => {
+                if (hasConstructDrag(e.dataTransfer)) {
+                  setVaultViewMode("folder");
+                }
+              }}
+              onDragOver={(e) => {
+                if (hasConstructDrag(e.dataTransfer)) {
+                  e.preventDefault();
+                }
+              }}
               className={`rounded-md px-2 py-1 flex items-center justify-center gap-1 transition-colors cursor-pointer ${
                 vaultViewMode === "folder" ? t.segmentedActive : t.segmentedInactive
               }`}

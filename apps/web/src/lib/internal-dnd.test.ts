@@ -3,7 +3,9 @@ import { createBaseConstruct } from "@pstash/bio-core";
 import {
   PSTASH_CONSTRUCT_MIME,
   PSTASH_DISK_FILE_MIME,
+  extractDroppedConstructId,
   extractDroppedSequenceFiles,
+  hasConstructDrag,
   hasInternalSequenceDrag,
   setConstructDragData,
   setDiskFileDragData,
@@ -42,6 +44,8 @@ describe("internal-dnd", () => {
     const dt = createMockDataTransfer();
     setConstructDragData(dt, c.id, c.name);
     expect(hasInternalSequenceDrag(dt)).toBe(true);
+    expect(hasConstructDrag(dt)).toBe(true);
+    expect(extractDroppedConstructId(dt)).toBe(c.id);
     expect(dt.types).toContain(PSTASH_CONSTRUCT_MIME);
 
     const files = await extractDroppedSequenceFiles(dt, [c]);
@@ -73,6 +77,8 @@ describe("internal-dnd", () => {
       const dt = createMockDataTransfer();
       setDiskFileDragData(dt, "Plasmidsaurus/clone1.gbk", "clone1.gbk");
       expect(hasInternalSequenceDrag(dt)).toBe(true);
+      expect(hasConstructDrag(dt)).toBe(false);
+      expect(extractDroppedConstructId(dt)).toBeNull();
       expect(dt.types).toContain(PSTASH_DISK_FILE_MIME);
 
       const files = await extractDroppedSequenceFiles(dt, []);
