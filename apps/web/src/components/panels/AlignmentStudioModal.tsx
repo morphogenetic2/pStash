@@ -497,7 +497,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
   const [diffFilter, setDiffFilter] = useState<DiffFilter>("all");
   const [focusedDiffIdx, setFocusedDiffIdx] = useState<number>(0);
 
-  // Virtualized horizontal scroll, grab-pan & overview scrub state
+  // Virtualized horizontal scroll, grab-pan, diff-drawer resize & overview scrub state
   const [scrollLeft, setScrollLeft] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(900);
   const [isScrubbingOverview, setIsScrubbingOverview] = useState(false);
@@ -508,6 +508,9 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
     scrollLeft: number;
     scrollTop: number;
   } | null>(null);
+  const [diffDrawerHeight, setDiffDrawerHeight] = useState(176);
+  const [isResizingDiffDrawer, setIsResizingDiffDrawer] = useState(false);
+  const diffResizeStartRef = useRef<{ y: number; height: number } | null>(null);
 
   // Sync initialSamples when modal opens or reference changes
   const prevOpenRef = useRef(false);
@@ -600,6 +603,38 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
       window.removeEventListener("blur", handleMouseUp);
     };
   }, [isPanningSeq]);
+
+  // Vertical drag-resize for the bottom Differences drawer
+  useEffect(() => {
+    if (!isResizingDiffDrawer) return;
+    const prevCursor = document.body.style.cursor;
+    const prevUserSelect = document.body.style.userSelect;
+    document.body.style.cursor = "row-resize";
+    document.body.style.userSelect = "none";
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const start = diffResizeStartRef.current;
+      if (!start) return;
+      const modalH = dialogRef.current?.clientHeight ?? 760;
+      const maxH = Math.max(220, Math.floor(modalH * 0.62));
+      const next = Math.max(76, Math.min(maxH, start.height + (start.y - e.clientY)));
+      setDiffDrawerHeight(next);
+    };
+    const handleMouseUp = () => {
+      diffResizeStartRef.current = null;
+      setIsResizingDiffDrawer(false);
+    };
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    window.addEventListener("blur", handleMouseUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevUserSelect;
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("blur", handleMouseUp);
+    };
+  }, [isResizingDiffDrawer]);
 
   // Compute reference-anchored alignments for all loaded samples (memoized per sample+reference)
   const results = useMemo<ReferenceAlignmentResult[]>(() => {
@@ -1819,7 +1854,7 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                 };
                 setIsPanningSeq(true);
               }}
-              className={`flex-1 min-h-[210px] overflow-x-auto overflow-y-auto relative font-mono select-none ${
+              className={`flex-1 min-h-[140px] overflow-x-auto overflow-y-auto relative font-mono select-none ${
                 isPanningSeq ? "cursor-grabbing" : "cursor-grab"
               } ${isDark ? "bg-[#0B0E16]" : "bg-white"}`}
             >
@@ -2424,15 +2459,52 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
               </div>
             </div>
 
-            {/* 4. Categorized Differences Table (Collapsible Bottom Drawer) */}
+            {/* 4. Categorized Differences Table (Resizable Collapsible Bottom Drawer) */}
             {showDiffTable && (
-              <div
-                className={`shrink-0 h-44 border-t overflow-y-auto ${
-                  isDark
-                    ? "border-white/10 bg-[#0E121C]"
-                    : "border-slate-200 bg-slate-50/70"
-                }`}
-              >
+              <>
+                <div
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize differences panel"
+                  title="Drag to resize differences panel · Double-click to reset height"
+                  onMouseDown={(e) => {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    diffResizeStartRef.current = {
+                      y: e.clientY,
+                      height: diffDrawerHeight,
+                    };
+                    setIsResizingDiffDrawer(true);
+                  }}
+                  onDoubleClick={() => setDiffDrawerHeight(176)}
+                  className={`shrink-0 h-2.5 border-t flex items-center justify-center cursor-row-resize select-none group transition-colors ${
+                    isResizingDiffDrawer
+                      ? isDark
+                        ? "border-indigo-400/60 bg-indigo-500/20"
+                        : "border-indigo-400 bg-indigo-100"
+                      : isDark
+                        ? "border-white/10 bg-[#131824] hover:bg-indigo-500/15"
+                        : "border-slate-200 bg-slate-100/80 hover:bg-indigo-50"
+                  }`}
+                >
+                  <span
+                    className={`w-10 h-1 rounded-full transition-colors ${
+                      isResizingDiffDrawer
+                        ? "bg-indigo-400"
+                        : isDark
+                          ? "bg-white/20 group-hover:bg-indigo-400"
+                          : "bg-slate-300 group-hover:bg-indigo-500"
+                    }`}
+                  />
+                </div>
+                <div
+                  style={{ height: `${diffDrawerHeight}px` }}
+                  className={`shrink-0 overflow-y-auto ${
+                    isDark
+                      ? "bg-[#0E121C]"
+                      : "bg-slate-50/70"
+                  }`}
+                >
                 {filteredDiffs.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-xs text-emerald-500 font-medium gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
@@ -2535,7 +2607,8 @@ export const AlignmentStudioModal: React.FC<AlignmentStudioModalProps> = ({
                     </tbody>
                   </table>
                 )}
-              </div>
+                </div>
+              </>
             )}
           </div>
         )}
