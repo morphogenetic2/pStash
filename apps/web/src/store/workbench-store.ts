@@ -706,6 +706,10 @@ interface PersistedDocumentsSnapshot {
   oligos?: Primer[];
   notes?: LabNote[];
   activeNoteId?: string | null;
+  diskSourcesByConstructId?: Record<string, VaultDiskSource>;
+  diskUnsavedIds?: string[];
+  manualTranslationsByConstruct?: Record<string, Feature[]>;
+  baseColorSchemeByConstruct?: Record<string, SequenceBaseColorScheme>;
   savedAt?: string;
   // Legacy keys (migrated automatically if pstash.prefs.v1 is absent)
   viewMode?: ViewMode;
@@ -716,6 +720,124 @@ interface PersistedDocumentsSnapshot {
   rightInspectorOpen?: boolean;
   rightInspectorTab?: InspectorTab;
   sidebarTab?: SidebarTab;
+}
+
+const VALID_DISK_FORMATS: ReadonlySet<string> = new Set([
+  "pstash",
+  "dna",
+  "rna",
+  "prot",
+  "genbank",
+  "ape",
+  "fasta",
+  "embl",
+  "gff3",
+  "sbol",
+  "xdna",
+]);
+
+export function hydratePersistedDocumentExtras(
+  snapshot: PersistedDocumentsSnapshot | null,
+  validConstructIds: ReadonlySet<string>,
+): {
+  diskSourcesByConstructId: Record<string, VaultDiskSource>;
+  diskUnsavedIds: string[];
+  manualTranslationsByConstruct: Record<string, Feature[]>;
+  baseColorSchemeByConstruct: Record<string, SequenceBaseColorScheme>;
+} {
+  const diskSourcesByConstructId: Record<string, VaultDiskSource> = {};
+  if (
+    snapshot?.diskSourcesByConstructId &&
+    typeof snapshot.diskSourcesByConstructId === "object"
+  ) {
+    for (const [cid, src] of Object.entries(snapshot.diskSourcesByConstructId)) {
+      if (!validConstructIds.has(cid) || !src || typeof src !== "object") continue;
+      if (
+        typeof src.path === "string" &&
+        src.path.trim().length > 0 &&
+        typeof src.format === "string" &&
+        VALID_DISK_FORMATS.has(src.format)
+      ) {
+        diskSourcesByConstructId[cid] = {
+          path: src.path,
+          format: src.format,
+          recordIndex:
+            typeof src.recordIndex === "number" && Number.isFinite(src.recordIndex)
+              ? Math.max(0, Math.floor(src.recordIndex))
+              : 0,
+          recordName: typeof src.recordName === "string" ? src.recordName : "",
+        };
+      }
+    }
+  }
+
+  const diskUnsavedIds: string[] = [];
+  if (Array.isArray(snapshot?.diskUnsavedIds)) {
+    const seen = new Set<string>();
+    for (const cid of snapshot.diskUnsavedIds) {
+      if (
+        typeof cid === "string" &&
+        !seen.has(cid) &&
+        validConstructIds.has(cid) &&
+        Boolean(diskSourcesByConstructId[cid])
+      ) {
+        seen.add(cid);
+        diskUnsavedIds.push(cid);
+      }
+    }
+  }
+
+  const manualTranslationsByConstruct: Record<string, Feature[]> = {};
+  if (
+    snapshot?.manualTranslationsByConstruct &&
+    typeof snapshot.manualTranslationsByConstruct === "object"
+  ) {
+    for (const [cid, rawList] of Object.entries(
+      snapshot.manualTranslationsByConstruct,
+    )) {
+      if (!validConstructIds.has(cid) || !Array.isArray(rawList)) continue;
+      const cleanList = rawList.filter(
+        (f): f is Feature =>
+          Boolean(f) &&
+          typeof f === "object" &&
+          typeof f.id === "string" &&
+          typeof f.name === "string" &&
+          Array.isArray(f.segments) &&
+          f.segments.length > 0,
+      );
+      if (cleanList.length > 0) {
+        manualTranslationsByConstruct[cid] = cleanList;
+      }
+    }
+  }
+
+  const baseColorSchemeByConstruct: Record<string, SequenceBaseColorScheme> = {};
+  if (
+    snapshot?.baseColorSchemeByConstruct &&
+    typeof snapshot.baseColorSchemeByConstruct === "object"
+  ) {
+    for (const [cid, scheme] of Object.entries(
+      snapshot.baseColorSchemeByConstruct,
+    )) {
+      if (!validConstructIds.has(cid)) continue;
+      if (scheme === "base" || scheme === "fragment" || scheme === "monochrome") {
+        baseColorSchemeByConstruct[cid] = scheme;
+      }
+    }
+  }
+
+  return {
+    diskSourcesByConstructId,
+    diskUnsavedIds,
+    manualTranslationsByConstruct,
+    baseColorSchemeByConstruct,
+  };
+}
+
+export function shouldWarnBeforeUnload(
+  state: Pick<WorkbenchState, "diskUnsavedIds">,
+): boolean {
+  return state.diskUnsavedIds.length > 0;
 }
 
 interface PersistedPrefsSnapshot {
@@ -929,6 +1051,25 @@ function schedulePersistNoteToVault(
 function writeDocsNow(state: WorkbenchState): { ok: boolean; error: string | null } {
   if (typeof window === "undefined") return { ok: true, error: null };
   try {
+    const liveIds = new Set(state.constructs.map((c) => c.id));
+    const diskSourcesByConstructId: Record<string, VaultDiskSource> = {};
+    for (const [cid, src] of Object.entries(state.diskSourcesByConstructId)) {
+      if (liveIds.has(cid)) diskSourcesByConstructId[cid] = src;
+    }
+    const diskUnsavedIds = state.diskUnsavedIds.filter(
+      (cid) => liveIds.has(cid) && Boolean(diskSourcesByConstructId[cid]),
+    );
+    const manualTranslationsByConstruct: Record<string, Feature[]> = {};
+    for (const [cid, list] of Object.entries(state.manualTranslationsByConstruct)) {
+      if (liveIds.has(cid) && list.length > 0) {
+        manualTranslationsByConstruct[cid] = list;
+      }
+    }
+    const baseColorSchemeByConstruct: Record<string, SequenceBaseColorScheme> = {};
+    for (const [cid, scheme] of Object.entries(state.baseColorSchemeByConstruct)) {
+      if (liveIds.has(cid)) baseColorSchemeByConstruct[cid] = scheme;
+    }
+
     const snapshot: PersistedDocumentsSnapshot = {
       constructs: state.constructs,
       openTabIds: state.openTabIds,
@@ -940,6 +1081,10 @@ function writeDocsNow(state: WorkbenchState): { ok: boolean; error: string | nul
       oligos: state.oligos,
       notes: state.notes,
       activeNoteId: state.activeNoteId,
+      diskSourcesByConstructId,
+      diskUnsavedIds,
+      manualTranslationsByConstruct,
+      baseColorSchemeByConstruct,
       savedAt: new Date().toISOString(),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
@@ -1434,6 +1579,7 @@ export interface WorkbenchState {
   diskVaultTree: DiskVaultEntry[];
   diskVaultLoading: boolean;
   diskUnsavedIds: string[];
+  saveToFolderConstructId: string | null;
   savedBenches: SavedBenchSession[];
   pendingContigTraces: Ab1TraceData[];
   verifySubMode: "verify" | "contig";
@@ -1688,6 +1834,8 @@ export interface WorkbenchState {
     fileNameBase: string,
     format: DiskSaveFormat,
   ) => Promise<boolean>;
+  openSaveToFolderModal: (constructId?: string) => void;
+  closeSaveToFolderModal: () => void;
   revertConstructFromDisk: (constructId?: string) => Promise<boolean>;
   createDiskVaultFolder: (
     parentRelPath: string,
@@ -1831,6 +1979,12 @@ const initialUpdateInfo: UpdateCheckResult | null =
     ? initialUpdateState.cachedResult
     : null;
 
+const initialConstructIdSet = new Set(initialConstructs.map((c) => c.id));
+const initialExtras = hydratePersistedDocumentExtras(
+  persistedDocs,
+  initialConstructIdSet,
+);
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   constructs: initialConstructs,
   constructRevisions: buildRevisionsMap(initialConstructs),
@@ -1843,7 +1997,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activeConstructId: initialActiveId,
   selection: null,
   selectionsByConstructId: {},
-  manualTranslationsByConstruct: {},
+  manualTranslationsByConstruct: initialExtras.manualTranslationsByConstruct,
   directEditMode: false,
   cursorBp: null,
   selectedFeatureId: null,
@@ -1864,7 +2018,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     persistedPrefs.sequenceBaseColorScheme === "base"
       ? persistedPrefs.sequenceBaseColorScheme
       : "base",
-  baseColorSchemeByConstruct: {},
+  baseColorSchemeByConstruct: initialExtras.baseColorSchemeByConstruct,
   publicationMode: false,
   lastSyncPulseAt: 0,
   defaultPolymerase:
@@ -1913,12 +2067,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   verificationReports: {},
   loadedTracesByConstruct: {},
   vaultFolderPath: loadSessionVaultFolderPath(),
-  diskSourcesByConstructId: {},
+  diskSourcesByConstructId: initialExtras.diskSourcesByConstructId,
   diskVaultMode: null,
   diskVaultName: null,
   diskVaultTree: [],
   diskVaultLoading: false,
-  diskUnsavedIds: [],
+  diskUnsavedIds: initialExtras.diskUnsavedIds,
+  saveToFolderConstructId: null,
   savedBenches: loadSavedBenchesFromStorage(),
   pendingContigTraces: [],
   verifySubMode: "verify",
@@ -2183,7 +2338,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         : state.selectionsByConstructId,
     })),
 
-  addManualTranslation: (constructId, feature) =>
+  addManualTranslation: (constructId, feature) => {
     set((state) => {
       const prevList = state.manualTranslationsByConstruct[constructId] ?? [];
       // Replace any existing manual translation overlapping this region (e.g. switching Sense <-> Antisense)
@@ -2206,9 +2361,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
         redoStack: [],
       };
-    }),
+    });
+    schedulePersistDocs(get, set);
+  },
 
-  clearManualTranslations: (constructId) =>
+  clearManualTranslations: (constructId) => {
     set((state) => {
       const prevList = state.manualTranslationsByConstruct[constructId] ?? [];
       if (prevList.length === 0) return state;
@@ -2227,7 +2384,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
         redoStack: [],
       };
-    }),
+    });
+    schedulePersistDocs(get, set);
+  },
 
   setDirectEditMode: (enabled) => {
     const state = get();
@@ -2397,6 +2556,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         [constructId]: scheme,
       },
     }));
+    schedulePersistDocs(get, set);
   },
 
   togglePublicationMode: () => {
@@ -3284,8 +3444,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!active) return false;
 
     const activeAdapter = getActiveDiskVaultAdapter();
-    if (activeAdapter && state.diskSourcesByConstructId[active.id]) {
-      return state.saveConstructToDiskVault(active.id);
+    if (activeAdapter && state.diskVaultMode) {
+      if (state.diskSourcesByConstructId[active.id]) {
+        return state.saveConstructToDiskVault(active.id);
+      }
+      // Folder is connected, but this construct isn't saved to disk yet (e.g. new Gibson product):
+      // open Save-to-Folder instead of silently saving only to browser localStorage.
+      set({ saveToFolderConstructId: active.id });
+      return true;
     }
 
     const invokeFn = getTauriInvoke();
@@ -4664,6 +4830,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
         diskUnsavedIds: prev.diskUnsavedIds.filter((id) => !loadedIds.has(id)),
       }));
+      schedulePersistDocs(get, set);
       get().selectConstruct(loaded[0].id);
       return true;
     } catch (err) {
@@ -4734,6 +4901,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           [target.id]: { ...source, recordName: target.name },
         },
       }));
+      schedulePersistDocs(get, set);
 
       if (!existingSource) {
         void get().refreshDiskVaultTree();
@@ -4799,6 +4967,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set((prev) => ({
         diskUnsavedIds: prev.diskUnsavedIds.filter((d) => d !== target.id),
       }));
+      schedulePersistDocs(get, set);
       get().addToast({
         kind: "info",
         title: `Reverted ${target.name} from disk`,
@@ -4861,6 +5030,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           [target.id]: source,
         },
       }));
+      schedulePersistDocs(get, set);
 
       await get().refreshDiskVaultTree();
       get().addToast({
@@ -4877,6 +5047,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       return false;
     }
+  },
+
+  openSaveToFolderModal: (constructId) => {
+    const targetId = constructId ?? get().activeConstructId;
+    if (!targetId) return;
+    set({ saveToFolderConstructId: targetId });
+  },
+
+  closeSaveToFolderModal: () => {
+    set({ saveToFolderConstructId: null });
   },
 
   createDiskVaultFolder: async (parentRelPath, folderName) => {
@@ -4953,6 +5133,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
         return { diskSourcesByConstructId: nextSources };
       });
+      schedulePersistDocs(get, set);
       await get().refreshDiskVaultTree();
       get().addToast({
         kind: "success",
@@ -5022,6 +5203,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           diskUnsavedIds: prev.diskUnsavedIds.filter((id) => !removedIds.has(id)),
         };
       });
+      schedulePersistDocs(get, set);
       await get().refreshDiskVaultTree();
       get().addToast({
         kind: "info",
@@ -5835,6 +6017,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     cancelScheduledDocSave();
     cancelAllNoteDiskWrites();
     activeVaultInvoke = null;
+    setActiveDiskVaultAdapter(null);
     importGenerationCounter += 1;
 
     // 2. Preserve a pre-reset recovery snapshot in localStorage (best-effort)
@@ -5872,7 +6055,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       customEnzymeSets: [],
       verificationReports: {},
       loadedTracesByConstruct: {},
+      vaultFolderPath: null,
       diskSourcesByConstructId: {},
+      diskVaultMode: null,
+      diskVaultName: null,
+      diskVaultTree: [],
+      diskVaultLoading: false,
+      diskUnsavedIds: [],
+      saveToFolderConstructId: null,
+      manualTranslationsByConstruct: {},
+      baseColorSchemeByConstruct: {},
       pendingContigTraces: [],
       verifySubMode: "verify",
       undoStack: [],
@@ -5912,13 +6104,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 }));
 
-// Lifecycle hooks: flush pending saves on unload/pagehide & sync across browser tabs
+export function handleBeforeUnloadEvent(
+  e: Pick<BeforeUnloadEvent, "preventDefault"> & { returnValue?: unknown },
+): void {
+  const state = useWorkbenchStore.getState();
+  state.flushPersistence();
+  if (shouldWarnBeforeUnload(state)) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
+}
+
+// Lifecycle hooks: flush pending saves on unload/pagehide, warn on unsaved disk edits, & sync across browser tabs
 if (typeof window !== "undefined") {
-  const flushOnExit = () => {
+  const flushOnPageHide = () => {
     useWorkbenchStore.getState().flushPersistence();
   };
-  window.addEventListener("beforeunload", flushOnExit);
-  window.addEventListener("pagehide", flushOnExit);
+  window.addEventListener("beforeunload", handleBeforeUnloadEvent);
+  window.addEventListener("pagehide", flushOnPageHide);
 
   window.addEventListener("storage", (e: StorageEvent) => {
     if (e.key === PREFS_KEY && e.newValue) {

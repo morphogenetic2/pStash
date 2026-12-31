@@ -738,7 +738,8 @@ export function App() {
         store.wave2StudioOpen ||
         store.campaignBoardOpen ||
         store.orderPlannerOpen ||
-        store.collabModalOpen;
+        store.collabModalOpen ||
+        Boolean(store.saveToFolderConstructId);
 
       // Cmd+K / Ctrl+K -> Command Palette (only when no other modal is open)
       if (mod && e.key.toLowerCase() === "k" && !e.shiftKey && !e.altKey) {
@@ -1035,7 +1036,8 @@ export function App() {
         store.wave2StudioOpen ||
         store.campaignBoardOpen ||
         store.orderPlannerOpen ||
-        store.collabModalOpen;
+        store.collabModalOpen ||
+        Boolean(store.saveToFolderConstructId);
       if (
         anyModalOpen ||
         isEditableElement(e.target) ||

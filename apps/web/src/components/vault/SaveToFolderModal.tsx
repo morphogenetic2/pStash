@@ -64,6 +64,9 @@ export const SaveToFolderModal: React.FC<SaveToFolderModalProps> = ({
 }) => {
   const diskVaultName = useWorkbenchStore((s) => s.diskVaultName);
   const diskVaultTree = useWorkbenchStore((s) => s.diskVaultTree);
+  const manualTranslationsByConstruct = useWorkbenchStore(
+    (s) => s.manualTranslationsByConstruct,
+  );
   const saveConstructAsToDiskVault = useWorkbenchStore(
     (s) => s.saveConstructAsToDiskVault,
   );
@@ -332,6 +335,23 @@ export const SaveToFolderModal: React.FC<SaveToFolderModalProps> = ({
                 {selectedFormatMeta.hint}
               </p>
             )}
+            {format !== "pstash" &&
+              construct &&
+              (construct.history.some((h) => (h.sourceSpans?.length ?? 0) > 0) ||
+                construct.alignments.length > 0 ||
+                (manualTranslationsByConstruct[construct.id]?.length ?? 0) > 0) && (
+                <p
+                  className={`text-[11px] rounded-md border px-2 py-1 ${
+                    isDark
+                      ? "border-amber-400/30 bg-amber-500/10 text-amber-200"
+                      : "border-amber-300 bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  Note: Gibson fragment colors, attached alignments, and manual
+                  selection translations are only saved inside{" "}
+                  <span className="font-mono">.pstash.json</span>.
+                </p>
+              )}
           </div>
 
           {/* Destination Preview */}

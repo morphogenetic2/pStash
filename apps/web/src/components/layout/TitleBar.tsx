@@ -135,7 +135,9 @@ export const TitleBar: React.FC = () => {
   const [studiosMenuOpen, setStudiosMenuOpen] = useState(false);
   const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
   const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
-  const [saveToFolderOpen, setSaveToFolderOpen] = useState(false);
+  const saveToFolderConstructId = useWorkbenchStore((s) => s.saveToFolderConstructId);
+  const openSaveToFolderModal = useWorkbenchStore((s) => s.openSaveToFolderModal);
+  const closeSaveToFolderModal = useWorkbenchStore((s) => s.closeSaveToFolderModal);
   const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -858,8 +860,8 @@ export const TitleBar: React.FC = () => {
           ) : (
             <button
               type="button"
-              onClick={() => setSaveToFolderOpen(true)}
-              title={`Save ${activeConstruct.name} into your connected disk folder`}
+              onClick={() => openSaveToFolderModal(activeConstruct.id)}
+              title={`Save ${activeConstruct.name} into your connected disk folder (${formatShortcut("S", { mod: true })})`}
               className={`h-7 px-2 mr-1 rounded-md border text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer ${
                 isDark
                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
@@ -1713,10 +1715,14 @@ export const TitleBar: React.FC = () => {
       />
 
       <SaveToFolderModal
-        isOpen={saveToFolderOpen}
-        construct={activeConstruct}
+        isOpen={Boolean(saveToFolderConstructId)}
+        construct={
+          (saveToFolderConstructId
+            ? constructs.find((c) => c.id === saveToFolderConstructId)
+            : null) ?? activeConstruct
+        }
         isDark={isDark}
-        onClose={() => setSaveToFolderOpen(false)}
+        onClose={closeSaveToFolderModal}
       />
     </header>
   );
