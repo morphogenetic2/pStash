@@ -56,6 +56,13 @@ import {
   NonDnaGuard,
   SCIENTIFIC_HELP,
 } from "./MetricHelpPopover";
+import {
+  describePrimerSites,
+  formatSiteRange,
+  nextPrimerSiteIndex,
+  summarizePrimerSites,
+  type PrimerSiteCycle,
+} from "../../lib/primer-sites";
 import { HairpinSvgDiagram } from "./HairpinSvgDiagram";
 
 const POLYMERASES: Array<{ id: PolymeraseId; label: string }> = [
@@ -658,6 +665,48 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
       };
     });
   }, [construct.primers, polymerase, isDna]);
+
+  /**
+   * Every place each attached primer binds this construct, so a mispriming
+   * primer can be flagged and its sites visited. Capped like the canvas scan,
+   * since this walks the whole sequence once per primer.
+   */
+  const siteCyclesByPrimerId = useMemo(() => {
+    const byId = new Map<string, PrimerSiteCycle>();
+    if (!isDna || construct.primers.length === 0 || construct.primers.length > 40) {
+      return byId;
+    }
+    for (const primer of construct.primers) {
+      const seq = primer.sequence.trim();
+      if (seq.length < 8) continue;
+      const sites = findPrimerBindingSites(construct, seq, {
+        ...hybParams,
+        polymerase,
+      });
+      byId.set(primer.id, summarizePrimerSites(primer, sites));
+    }
+    return byId;
+  }, [isDna, construct, hybParams, polymerase]);
+
+  /** Which binding site each primer card last jumped to. */
+  const [siteIdxByPrimerId, setSiteIdxByPrimerId] = useState<
+    Record<string, number>
+  >({});
+
+  const jumpToNextSite = useCallback(
+    (primer: Primer) => {
+      const cycle = siteCyclesByPrimerId.get(primer.id);
+      if (!cycle || cycle.sites.length === 0) {
+        onSelectRange(primer.start, primer.end);
+        return;
+      }
+      const idx = nextPrimerSiteIndex(cycle, siteIdxByPrimerId[primer.id]);
+      const site = cycle.sites[idx];
+      setSiteIdxByPrimerId((prev) => ({ ...prev, [primer.id]: idx }));
+      onSelectRange(site.start, site.end);
+    },
+    [siteCyclesByPrimerId, siteIdxByPrimerId, onSelectRange],
+  );
 
   // Auto-resolve pair for live Ta + Hetero-Dimer calculation.
   const fwdPrimers = useMemo(
@@ -2216,6 +2265,13 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
             {analyzedPrimers.map(({ primer, tmAnneal, tmFull, secondary }) => {
               const isExpanded = expandedId === primer.id;
               const isEditing = editForm?.id === primer.id;
+              const siteCycle = siteCyclesByPrimerId.get(primer.id);
+              const offTargetCount = siteCycle?.offTargets.length ?? 0;
+              const currentSiteIdx = siteIdxByPrimerId[primer.id];
+              const shownSiteNumber =
+                siteCycle && currentSiteIdx !== undefined && currentSiteIdx >= 0
+                  ? currentSiteIdx + 1
+                  : null;
               const tail5Len = Math.max(0, primer.tailLength ?? 0);
               const tail3Len = Math.max(0, primer.threePrimeTailLength ?? 0);
               const hasTail = tail5Len > 0;
@@ -2238,11 +2294,7 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                   }}
                   role={isEditing ? undefined : "button"}
                   tabIndex={isEditing ? undefined : 0}
-                  onClick={
-                    isEditing
-                      ? undefined
-                      : () => onSelectRange(primer.start, primer.end)
-                  }
+                  onClick={isEditing ? undefined : () => jumpToNextSite(primer)}
                   onKeyDown={
                     isEditing
                       ? undefined
@@ -2250,7 +2302,7 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                           if (e.target !== e.currentTarget) return;
                           if (e.key === "Enter" || e.key === " ") {
                             e.preventDefault();
-                            onSelectRange(primer.start, primer.end);
+                            jumpToNextSite(primer);
                           }
                         }
                   }
@@ -2570,6 +2622,26 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                             <span className="truncate text-xs font-semibold">
                               {primer.name}
                             </span>
+                            {offTargetCount > 0 && siteCycle && (
+                              <span
+                                title={`${describePrimerSites(siteCycle)} — click the card to jump between them`}
+                                aria-label={`Misprimes: ${describePrimerSites(siteCycle)}`}
+                                className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.5 text-[10px] leading-none font-semibold tabular-nums ${
+                                  siteCycle.productiveOffTargetCount > 0
+                                    ? p.isDark
+                                      ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
+                                      : "border-rose-300 bg-rose-50 text-rose-800"
+                                    : p.isDark
+                                      ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                                      : "border-amber-300 bg-amber-50 text-amber-900"
+                                }`}
+                              >
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                {shownSiteNumber
+                                  ? `${shownSiteNumber}/${siteCycle.sites.length}`
+                                  : `${siteCycle.sites.length} sites`}
+                              </span>
+                            )}
                             {primer.bindingKind === "5prime_only" && (
                               <span
                                 className={`shrink-0 rounded border px-1 py-0.5 font-mono text-[10px] leading-none font-medium ${
@@ -2736,8 +2808,23 @@ export const PrimersPanel: React.FC<InspectorPanelProps> = ({
                           SD {secondary.selfDimer.deltaG.toFixed(1)}
                           {secondary.selfDimer.involves3PrimeEnd ? " 3'!" : ""}
                         </span>
-                        <span className={`ml-auto ${p.textMuted}`}>
-                          {primer.start + 1}..{primer.end}
+                        <span
+                          className={`ml-auto ${
+                            shownSiteNumber && siteCycle && currentSiteIdx !== siteCycle.ownIndex
+                              ? p.isDark
+                                ? "text-rose-300"
+                                : "text-rose-700"
+                              : p.textMuted
+                          }`}
+                          title={
+                            shownSiteNumber && siteCycle && currentSiteIdx !== siteCycle.ownIndex
+                              ? "Off-target site currently selected"
+                              : undefined
+                          }
+                        >
+                          {shownSiteNumber && siteCycle
+                            ? formatSiteRange(siteCycle.sites[currentSiteIdx])
+                            : `${primer.start + 1}..${primer.end}`}
                         </span>
                       </div>
 

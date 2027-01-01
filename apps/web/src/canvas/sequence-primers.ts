@@ -8,6 +8,7 @@ import {
   iupacMatchesBase,
 } from "@pstash/bio-core";
 import { packIntervalsIntoLanes } from "./geometry";
+import { isPrimerOwnSite } from "../lib/primer-sites";
 import type { PrecomputedPrimer } from "./sequence-render-types";
 
 export interface PrecomputedPrimerSet {
@@ -270,18 +271,7 @@ export function precomputeSequencePrimers(params: {
           continue;
         }
         // Skip sites already represented by the attached primary primer coordinates
-        if (site.strand === pr.strand) {
-          const exactSame = site.start === pr.start && site.end === pr.end;
-          const same3Anchor =
-            site.bindingKind === "3prime" &&
-            ((pr.strand === 1 && site.end === pr.end) ||
-              (pr.strand === -1 && site.start === pr.start));
-          const same5Anchor =
-            site.bindingKind === "5prime_only" &&
-            ((pr.strand === 1 && site.start === pr.start) ||
-              (pr.strand === -1 && site.end === pr.end));
-          if (exactSame || same3Anchor || same5Anchor) continue;
-        }
+        if (isPrimerOwnSite(pr, site)) continue;
         const key = `${pr.id}:${site.strand}:${site.start}:${site.end}:${site.bindingKind}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);
