@@ -58,11 +58,8 @@ import {
   bpToRowCol,
   clampBp,
   colToPixelX,
-  extendSelectionWithFeatureSpan,
   formatBp,
-  getFeatureCircularSpan,
   getLinearFeatureSpans,
-  hitTestRects,
   normalizeCircularRange,
   packIntervalsIntoLanes,
 } from "./geometry";
@@ -86,8 +83,13 @@ import type {
   StagedSequenceEditVisual,
   PrecomputedPrimer,
   CodonHitData,
-  HoverInfo,
 } from "./sequence-render-types";
+import { useSequenceGestures } from "./useSequenceGestures";
+import { useSequencePointer } from "./useSequencePointer";
+import { useSequenceClicks } from "./useSequenceClicks";
+import { useSequenceKeyboard } from "./useSequenceKeyboard";
+import { useSequenceCanvasRefs } from "./useSequenceCanvasRefs";
+import type { SequenceInput } from "./sequence-input";
 import { useSequenceLayout } from "./useSequenceLayout";
 import * as hitTest from "./sequence-hit-testing";
 import {
@@ -96,15 +98,10 @@ import {
 } from "./sequence-scroll-memory";
 import {
   computeFrameDtSec,
-  createWheelGestureClassifier,
   damp,
   easeOutQuart,
   prefersReducedMotion,
 } from "./motion";
-import {
-  TouchGestureController,
-  createSyntheticContextMenuEvent,
-} from "./touch-gestures";
 import {
   type FragmentColorSpan,
   extractConstructFragmentSpans,
@@ -113,7 +110,6 @@ import {
 import {
   type CdsInterval,
   buildCdsIntervals,
-  snapBpToCodonStart,
 } from "./sequence-codons";
 import { type IndexedCutSite, indexCutSites } from "./sequence-cut-sites";
 
@@ -218,36 +214,6 @@ export interface SequenceCanvasHandle {
   focus: () => void;
 }
 
-interface ScrollState {
-  scrollTop: number;
-  targetScrollTop: number;
-  glideActive: boolean;
-  glideStartTs: number;
-  glideFrom: number;
-  glideTo: number;
-  glideDurationMs: number;
-}
-
-interface DragState {
-  mode: "none" | "select" | "resize_start" | "resize_end" | "scrollbar";
-  anchorBp: number;
-  wrapsOrigin?: boolean;
-  codonAnchor?: CodonHitData;
-  startPointerX?: number;
-  scrollbarStartY: number;
-  scrollbarStartTop: number;
-  lastPointerX: number;
-  lastPointerY: number;
-  moved: boolean;
-}
-
-
-type LastClickTarget =
-  | { kind: "feature"; data: Feature; clientX: number; clientY: number; time: number }
-  | { kind: "primer"; data: Primer; clientX: number; clientY: number; time: number }
-  | { kind: "enzyme"; data: CutSite; clientX: number; clientY: number; time: number };
-
-
 export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasProps>(
   function SequenceCanvas(
     {
@@ -286,42 +252,34 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     ref
   ) {
     const containerRef = useRef<HTMLDivElement | null>(null);
-    const canvasRef = useRef<HTMLCanvasElement | null>(null);
-    const sizeRef = useRef({ width: 760, height: 520 });
+    const canvasRefs = useSequenceCanvasRefs(selection);
+    const {
+      canvasRef,
+      sizeRef,
+      scrollRef,
+      dragRef,
+      hoverRef,
+      zoomScaleRef,
+      lastClickTargetRef,
+      scrollbarHoveredRef,
+      activeSelectionRef,
+      selectionAnchorRef,
+      selectionFocusRef,
+      caretBlinkVisibleRef,
+      featureHitsRef,
+      enzymeHitsRef,
+      primerHitsRef,
+      codonHitsRef,
+      selectionHandleHitsRef,
+      hoveredSelectionHandleRef,
+      scrollbarThumbRef,
+    } = canvasRefs;
     const rafIdRef = useRef<number | null>(null);
     const lastFrameTsRef = useRef<number>(0);
 
-    const scrollRef = useRef<ScrollState>({
-      scrollTop: 0,
-      targetScrollTop: 0,
-      glideActive: false,
-      glideStartTs: -1,
-      glideFrom: 0,
-      glideTo: 0,
-      glideDurationMs: 260,
-    });
     const pulseTargetRef = useRef<{ bp: number; startTs: number } | null>(null);
 
-    const dragRef = useRef<DragState>({
-      mode: "none",
-      anchorBp: 0,
-      scrollbarStartY: 0,
-      scrollbarStartTop: 0,
-      lastPointerX: 0,
-      lastPointerY: 0,
-      moved: false,
-    });
-    const hoverRef = useRef<HoverInfo | null>(null);
-    const zoomScaleRef = useRef<number>(1);
-    const touchControllerRef = useRef<TouchGestureController | null>(null);
-    const lastClickTargetRef = useRef<LastClickTarget | null>(null);
-    const scrollbarHoveredRef = useRef<boolean>(false);
-    const lastHoverBpRef = useRef<number | null>(null);
-    const activeSelectionRef = useRef<SequenceSelection | null>(selection);
-    const selectionAnchorRef = useRef<number | null>(null);
-    const selectionFocusRef = useRef<number | null>(null);
     const canvasFocusedRef = useRef(false);
-    const caretBlinkVisibleRef = useRef(true);
     const [caretFocused, setCaretFocused] = useState(false);
     const prevDirectEditRef = useRef(directEditMode);
     const pendingSelectionRef = useRef<{ hasPending: boolean; sel: SequenceSelection | null }>({
@@ -329,7 +287,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       sel: null,
     });
     const selectionEmitRafRef = useRef<number | null>(null);
-    const wheelClassifierRef = useRef(createWheelGestureClassifier());
     const lastLayoutRef = useRef<{
       constructId: string;
       basesPerRow: number;
@@ -338,22 +295,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     } | null>(null);
     const lastDatasetRangeRef = useRef<string>("");
     const lastViewportSigRef = useRef<string>("");
-
-    const featureHitsRef = useRef<RectHitTarget<Feature>[]>([]);
-    const enzymeHitsRef = useRef<RectHitTarget<CutSite>[]>([]);
-    const primerHitsRef = useRef<RectHitTarget<PrecomputedPrimer>[]>([]);
-    const codonHitsRef = useRef<RectHitTarget<CodonHitData>[]>([]);
-    const selectionHandleHitsRef = useRef<RectHitTarget<"start" | "end">[]>([]);
-    const hoveredSelectionHandleRef = useRef<"start" | "end" | null>(null);
-    const scrollbarThumbRef = useRef<{
-      x: number;
-      y: number;
-      w: number;
-      h: number;
-      trackY: number;
-      trackH: number;
-      maxScroll: number;
-    } | null>(null);
 
     const getLogicalSize = useCallback(() => {
       const zoom = zoomScaleRef.current;
@@ -1850,1095 +1791,34 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       [getLogicalSize, getRowLayoutTable, scrollToPosition]
     );
 
-    // Zero-lag macOS trackpad wheel scrolling + damped discrete mouse-wheel scrolling
-    useEffect(() => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const onWheel = (e: WheelEvent) => {
-        e.preventDefault();
-        const sc = scrollRef.current;
-        sc.glideActive = false;
-
-        const { width, height } = getLogicalSize();
-        const table = getRowLayoutTable(width);
-        const maxScroll = Math.max(0, table.totalHeight - height);
-
-        const w = wheelClassifierRef.current.classify(e);
-        const zoom = zoomScaleRef.current;
-        if (w.mode === "trackpad" || prefersReducedMotion()) {
-          const next = Math.max(0, Math.min(maxScroll, sc.scrollTop + w.dy / zoom));
-          sc.scrollTop = next;
-          sc.targetScrollTop = next;
-        } else {
-          const deltaPx = (e.deltaMode === 1 ? e.deltaY * 32 : w.dy) / zoom;
-          sc.targetScrollTop = Math.max(0, Math.min(maxScroll, sc.targetScrollTop + deltaPx));
-        }
-        scheduleRender();
-      };
-      canvas.addEventListener("wheel", onWheel, { passive: false });
-      return () => canvas.removeEventListener("wheel", onWheel);
-    }, [getLogicalSize, getRowLayoutTable, scheduleRender]);
-
-    const handlePointerDown = useCallback(
-      (e: React.PointerEvent<HTMLCanvasElement>) => {
-        if (e.button === 2) return;
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const rawX = e.clientX - rect.left;
-        const rawY = e.clientY - rect.top;
-
-        const touchRes = touchControllerRef.current?.handlePointerDown({
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-          x: rawX,
-          y: rawY,
-          clientX: e.clientX,
-          clientY: e.clientY,
-        });
-        if (touchRes?.consumed) {
-          if (touchRes.isPinching) {
-            try {
-              canvas.setPointerCapture(e.pointerId);
-            } catch {
-              // ignore
-            }
-          }
-          return;
-        }
-
-        const zoom = zoomScaleRef.current;
-        const x = rawX / zoom;
-        const y = rawY / zoom;
-        canvas.setPointerCapture(e.pointerId);
-
-        // Scrollbar thumb drag OR track-click jump!
-        const thumb = scrollbarThumbRef.current;
-        if (thumb && x >= thumb.x && x <= thumb.x + thumb.w) {
-          scrollRef.current.glideActive = false;
-          if (y >= thumb.y && y <= thumb.y + thumb.h) {
-            dragRef.current = {
-              mode: "scrollbar",
-              anchorBp: 0,
-              scrollbarStartY: y,
-              scrollbarStartTop: scrollRef.current.scrollTop,
-              lastPointerX: x,
-              lastPointerY: y,
-              moved: true,
-            };
-          } else {
-            // Jump directly to clicked position along scrollbar track and start dragging
-            const frac = Math.max(
-              0,
-              Math.min(1, (y - thumb.trackY - thumb.h / 2) / Math.max(1, thumb.trackH - thumb.h))
-            );
-            const nextTop = frac * thumb.maxScroll;
-            scrollRef.current.scrollTop = nextTop;
-            scrollRef.current.targetScrollTop = nextTop;
-            dragRef.current = {
-              mode: "scrollbar",
-              anchorBp: 0,
-              scrollbarStartY: y,
-              scrollbarStartTop: nextTop,
-              lastPointerX: x,
-              lastPointerY: y,
-              moved: true,
-            };
-            scheduleRender();
-          }
-          return;
-        }
-
-        canvas.focus({ preventScroll: true });
-
-        // Ignore selection start inside left coordinate gutter
-        if (x < propsRef.current.rowMetrics.gutterWidth - 4) {
-          return;
-        }
-
-        // Guard active inline staged edit: keep scroll & hover active, but never silently
-        // discard staged bases on an accidental canvas click — nudge the OK/Cancel bar instead.
-        if (propsRef.current.stagedEdit) {
-          propsRef.current.onDirectEditKey?.({ kind: "click_away" });
-          return;
-        }
-
-        // Draggable selection start/end edge handles (Benchling / SnapGene style)
-        const seqLenVal = propsRef.current.seqLength;
-        const handleHit = hitTestRects(x, y, selectionHandleHitsRef.current, 0);
-        if (handleHit && activeSelectionRef.current && seqLenVal > 0) {
-          const isCircular = propsRef.current.construct.topology === "circular";
-          const norm = normalizeCircularRange(
-            activeSelectionRef.current.start,
-            activeSelectionRef.current.end,
-            seqLenVal,
-            isCircular,
-            activeSelectionRef.current.wrapsOrigin,
-          );
-          if (norm.length > 0) {
-            const isStart = handleHit.data === "start";
-            const fixedAnchor = isStart ? norm.end : norm.start;
-            selectionAnchorRef.current = fixedAnchor;
-            selectionFocusRef.current = isStart ? norm.start : norm.end;
-            dragRef.current = {
-              mode: isStart ? "resize_start" : "resize_end",
-              anchorBp: fixedAnchor,
-              wrapsOrigin: norm.wrapsOrigin,
-              scrollbarStartY: y,
-              scrollbarStartTop: scrollRef.current.scrollTop,
-              lastPointerX: x,
-              lastPointerY: y,
-              moved: true,
-            };
-            canvas.style.cursor = "ew-resize";
-            scheduleRender();
-            return;
-          }
-        }
-
-        const codonHit = hitTestRects(x, y, codonHitsRef.current, 1);
-        const bp = pointToBp(x, y);
-        if (codonHit && seqLenVal > 0) {
-          const cData = codonHit.data;
-          if (e.shiftKey) {
-            const anchor =
-              selectionAnchorRef.current ??
-              activeSelectionRef.current?.start ??
-              cData.startBp;
-            const anchorCodonStart = snapBpToCodonStart(anchor, cData.phase, seqLenVal);
-            const anchorCodonEnd = Math.min(seqLenVal, anchorCodonStart + 3);
-            const s = Math.min(anchorCodonStart, cData.startBp);
-            const en = Math.min(seqLenVal, Math.max(anchorCodonEnd, cData.endBp));
-            const nextSel: SequenceSelection = {
-              start: s,
-              end: en,
-              wrapsOrigin: false,
-            };
-            selectionAnchorRef.current = cData.startBp >= anchorCodonStart ? s : en;
-            selectionFocusRef.current = cData.startBp >= anchorCodonStart ? en : s;
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, true);
-            dragRef.current = {
-              mode: "select",
-              anchorBp: anchorCodonStart,
-              codonAnchor: {
-                startBp: anchorCodonStart,
-                endBp: anchorCodonEnd,
-                phase: cData.phase,
-                laneIndex: cData.laneIndex,
-              },
-              scrollbarStartY: y,
-              scrollbarStartTop: scrollRef.current.scrollTop,
-              lastPointerX: x,
-              lastPointerY: y,
-              moved: true,
-            };
-            scheduleRender();
-            return;
-          }
-
-          const nextSel: SequenceSelection = {
-            start: cData.startBp,
-            end: cData.endBp,
-            wrapsOrigin: false,
-          };
-          selectionAnchorRef.current = cData.startBp;
-          selectionFocusRef.current = cData.endBp;
-          activeSelectionRef.current = nextSel;
-          emitThrottledSelection(nextSel, false);
-          dragRef.current = {
-            mode: "select",
-            anchorBp: cData.startBp,
-            codonAnchor: cData,
-            scrollbarStartY: y,
-            scrollbarStartTop: scrollRef.current.scrollTop,
-            lastPointerX: x,
-            lastPointerY: y,
-            moved: false,
-          };
-          scheduleRender();
-          return;
-        }
-
-        if (e.shiftKey && seqLenVal > 0) {
-          // Shift+Click on a feature selects the full feature (or extends the current selection to include it)
-          const featHit = hitTestRects(x, y, featureHitsRef.current, 1);
-          if (featHit) {
-            const isCircular = propsRef.current.construct.topology === "circular";
-            const featSpan = isCircular
-              ? getFeatureCircularSpan(featHit.data, seqLenVal)
-              : (() => {
-                  const spans = getLinearFeatureSpans(featHit.data, seqLenVal);
-                  return spans.length > 0
-                    ? {
-                        start: spans[0].start,
-                        end: spans[spans.length - 1].end,
-                        wrapsOrigin: false,
-                        length: spans[spans.length - 1].end - spans[0].start,
-                      }
-                    : { start: 0, end: 0, wrapsOrigin: false, length: 0 };
-                })();
-            if (featSpan.length > 0) {
-              const nextSel = extendSelectionWithFeatureSpan(
-                activeSelectionRef.current,
-                featSpan,
-                seqLenVal,
-                isCircular,
-              );
-              selectionAnchorRef.current = nextSel.start;
-              selectionFocusRef.current = nextSel.end;
-              activeSelectionRef.current = nextSel;
-              emitThrottledSelection(nextSel, true);
-              scheduleRender();
-              return;
-            }
-          }
-
-          const anchor =
-            selectionAnchorRef.current ??
-            activeSelectionRef.current?.start ??
-            propsRef.current.cursorBp ??
-            pointToCaretBp(x, y);
-          const targetBoundary = pointToCaretBp(x, y);
-          selectionAnchorRef.current = anchor;
-          const s = Math.min(anchor, targetBoundary);
-          const en = Math.min(seqLenVal, Math.max(anchor, targetBoundary));
-          const nextSel: SequenceSelection | null =
-            en > s ? { start: s, end: en, wrapsOrigin: false } : null;
-          selectionAnchorRef.current = anchor;
-          selectionFocusRef.current = targetBoundary;
-          activeSelectionRef.current = nextSel;
-          emitThrottledSelection(nextSel, true);
-          dragRef.current = {
-            mode: "select",
-            anchorBp: anchor,
-            startPointerX: x,
-            scrollbarStartY: y,
-            scrollbarStartTop: scrollRef.current.scrollTop,
-            lastPointerX: x,
-            lastPointerY: y,
-            moved: true,
-          };
-          scheduleRender();
-          return;
-        }
-
-        const anchorBoundary = pointToCaretBp(x, y);
-        selectionAnchorRef.current = anchorBoundary;
-        selectionFocusRef.current = anchorBoundary;
-        dragRef.current = {
-          mode: "select",
-          anchorBp: anchorBoundary,
-          startPointerX: x,
-          scrollbarStartY: y,
-          scrollbarStartTop: scrollRef.current.scrollTop,
-          lastPointerX: x,
-          lastPointerY: y,
-          moved: false,
-        };
-      },
-      [emitThrottledSelection, pointToCaretBp, scheduleRender]
-    );
-
-    const handlePointerMove = useCallback(
-      (e: React.PointerEvent<HTMLCanvasElement>) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const rawX = e.clientX - rect.left;
-        const rawY = e.clientY - rect.top;
-
-        const touchRes = touchControllerRef.current?.handlePointerMove({
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-          x: rawX,
-          y: rawY,
-          clientX: e.clientX,
-          clientY: e.clientY,
-        });
-        if (touchRes?.consumed) {
-          return;
-        }
-
-        const zoom = zoomScaleRef.current;
-        const x = rawX / zoom;
-        const y = rawY / zoom;
-        const drag = dragRef.current;
-        drag.lastPointerX = x;
-        drag.lastPointerY = y;
-
-        if (drag.mode === "scrollbar") {
-          const thumb = scrollbarThumbRef.current;
-          if (thumb) {
-            const dy = y - drag.scrollbarStartY;
-            const scrollDelta = (dy / Math.max(1, thumb.trackH - thumb.h)) * thumb.maxScroll;
-            const clamped = Math.max(0, Math.min(thumb.maxScroll, drag.scrollbarStartTop + scrollDelta));
-            scrollRef.current.targetScrollTop = clamped;
-            scrollRef.current.scrollTop = clamped;
-            scheduleRender();
-          }
-          return;
-        }
-
-        if (drag.mode === "resize_start" || drag.mode === "resize_end") {
-          const seqLenVal = propsRef.current.seqLength;
-          if (seqLenVal <= 0) return;
-          const boundBp = pointToCaretBp(x, y);
-          let nextSel: SequenceSelection | null = null;
-          if (drag.wrapsOrigin) {
-            if (drag.mode === "resize_start") {
-              const s = Math.max(0, Math.min(seqLenVal - 1, boundBp));
-              const en = drag.anchorBp;
-              if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
-            } else {
-              const s = drag.anchorBp;
-              const en = Math.max(1, Math.min(seqLenVal, boundBp));
-              if (s !== en) nextSel = { start: s, end: en, wrapsOrigin: s > en };
-            }
-          } else if (boundBp !== drag.anchorBp) {
-            nextSel = {
-              start: Math.min(drag.anchorBp, boundBp),
-              end: Math.max(drag.anchorBp, boundBp),
-              wrapsOrigin: false,
-            };
-          }
-          if (nextSel) {
-            selectionAnchorRef.current = drag.anchorBp;
-            selectionFocusRef.current = boundBp;
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, false);
-            scheduleRender();
-          }
-          canvas.style.cursor = "ew-resize";
-          return;
-        }
-
-        if (drag.mode === "select") {
-          const bp = pointToBp(x, y);
-          if (drag.codonAnchor) {
-            const cAnchor = drag.codonAnchor;
-            const hitCodon = hitTestRects(x, y, codonHitsRef.current, 1);
-            const targetStart =
-              hitCodon && hitCodon.data.laneIndex === cAnchor.laneIndex
-                ? hitCodon.data.startBp
-                : snapBpToCodonStart(bp, cAnchor.phase, propsRef.current.seqLength);
-            const targetEnd = Math.min(propsRef.current.seqLength, targetStart + 3);
-            if (targetStart !== cAnchor.startBp) {
-              drag.moved = true;
-            }
-            const s = Math.min(cAnchor.startBp, targetStart);
-            const en = Math.min(propsRef.current.seqLength, Math.max(cAnchor.endBp, targetEnd));
-            const nextSel: SequenceSelection = {
-              start: s,
-              end: en,
-              wrapsOrigin: false,
-            };
-            selectionAnchorRef.current = targetStart >= cAnchor.startBp ? nextSel.start : nextSel.end;
-            selectionFocusRef.current = targetStart >= cAnchor.startBp ? nextSel.end : nextSel.start;
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, false);
-            scheduleRender();
-            return;
-          }
-
-          const curBoundary = pointToDragBoundary(x, y, drag.anchorBp);
-          if (
-            curBoundary !== drag.anchorBp ||
-            Math.abs(x - (drag.startPointerX ?? x)) > 3 ||
-            Math.abs(y - drag.scrollbarStartY) > 3
-          ) {
-            drag.moved = true;
-          }
-          if (drag.moved) {
-            const s = Math.min(drag.anchorBp, curBoundary);
-            const en = Math.min(propsRef.current.seqLength, Math.max(drag.anchorBp, curBoundary));
-            const nextSel: SequenceSelection | null =
-              en > s ? { start: s, end: en, wrapsOrigin: false } : null;
-            selectionAnchorRef.current = drag.anchorBp;
-            selectionFocusRef.current = curBoundary;
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, false);
-            scheduleRender();
-          }
-          return;
-        }
-
-        // Scrollbar hover check
-        const thumb = scrollbarThumbRef.current;
-        const overScrollbar = Boolean(thumb && x >= thumb.x && x <= thumb.x + thumb.w);
-        if (overScrollbar !== scrollbarHoveredRef.current) {
-          scrollbarHoveredRef.current = overScrollbar;
-          scheduleRender();
-        }
-        if (overScrollbar) {
-          canvas.style.cursor = "pointer";
-          if (hoverRef.current !== null) {
-            hoverRef.current = null;
-            if (lastHoverBpRef.current !== null) {
-              lastHoverBpRef.current = null;
-              propsRef.current.onHoverPositionChange?.(null);
-            }
-            scheduleRender();
-          }
-          return;
-        }
-
-        // Prevent gutter hover false-positives (cursor left of sequence column)
-        if (x < propsRef.current.rowMetrics.gutterWidth - 4) {
-          canvas.style.cursor = "default";
-          if (hoverRef.current !== null) {
-            hoverRef.current = null;
-            if (lastHoverBpRef.current !== null) {
-              lastHoverBpRef.current = null;
-              propsRef.current.onHoverPositionChange?.(null);
-            }
-            scheduleRender();
-          }
-          return;
-        }
-
-        // Check draggable selection boundary handles before track hover
-        const handleHit = hitTestRects(x, y, selectionHandleHitsRef.current, 0);
-        const nextHoveredHandle = handleHit?.data ?? null;
-        if (nextHoveredHandle !== hoveredSelectionHandleRef.current) {
-          hoveredSelectionHandleRef.current = nextHoveredHandle;
-          scheduleRender();
-        }
-        if (handleHit) {
-          canvas.style.cursor = "ew-resize";
-          if (hoverRef.current !== null) {
-            hoverRef.current = null;
-            scheduleRender();
-          }
-          return;
-        }
-
-        // Idle hover over sequence / tracks
-        const bp = pointToBp(x, y);
-        const boundaryBp = pointToCaretBp(x, y);
-        const hoverRow = findRowAtY(
-          getRowLayoutTable(getLogicalSize().width).offsets,
-          y + scrollRef.current.scrollTop,
-        );
-        const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
-        const feat = hitTestRects(x, y, featureHitsRef.current, 1);
-        const pr = hitTestRects(x, y, primerHitsRef.current, 2);
-        const codon = hitTestRects(x, y, codonHitsRef.current, 1);
-        const variant = propsRef.current.variantByPos.get(bp);
-
-        hoverRef.current = {
-          bp,
-          boundaryBp,
-          row: hoverRow,
-          x,
-          y,
-          site: enz?.data,
-          feature: feat?.data,
-          primer: pr?.data.primer,
-          primerItem: pr?.data,
-          variant,
-        };
-
-        if (bp !== lastHoverBpRef.current) {
-          lastHoverBpRef.current = bp;
-          propsRef.current.onHoverPositionChange?.(bp);
-        }
-
-        canvas.style.cursor = enz || feat || pr || codon ? "pointer" : "text";
-        scheduleRender();
-      },
-      [emitThrottledSelection, getLogicalSize, getRowLayoutTable, pointToBp, pointToCaretBp, pointToDragBoundary, scheduleRender]
-    );
-
-    const handlePointerUp = useCallback(
-      (e: React.PointerEvent<HTMLCanvasElement>) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
-        const touchRes = touchControllerRef.current?.handlePointerUp({
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-        });
-        if (touchRes?.consumed) {
-          if (canvas.hasPointerCapture(e.pointerId)) {
-            try {
-              canvas.releasePointerCapture(e.pointerId);
-            } catch {
-              // ignore
-            }
-          }
-          return;
-        }
-
-        const rect = canvas.getBoundingClientRect();
-        const zoom = zoomScaleRef.current;
-        const x = (e.clientX - rect.left) / zoom;
-        const y = (e.clientY - rect.top) / zoom;
-        const drag = dragRef.current;
-
-        if (drag.mode === "resize_start" || drag.mode === "resize_end") {
-          lastClickTargetRef.current = null;
-          emitThrottledSelection(activeSelectionRef.current, true);
-        } else if (drag.mode === "select" && drag.moved) {
-          lastClickTargetRef.current = null;
-          emitThrottledSelection(activeSelectionRef.current, true);
-        } else if (drag.mode === "select" && !drag.moved && drag.codonAnchor) {
-          lastClickTargetRef.current = null;
-          const sel: SequenceSelection = {
-            start: drag.codonAnchor.startBp,
-            end: drag.codonAnchor.endBp,
-            wrapsOrigin: false,
-          };
-          activeSelectionRef.current = sel;
-          emitThrottledSelection(sel, true);
-          canvas.focus({ preventScroll: true });
-        } else if (drag.mode === "select" && !drag.moved) {
-          const prevTarget = lastClickTargetRef.current;
-          const nowTs = performance.now();
-          const isSecondClickOfDblClick =
-            prevTarget !== null &&
-            nowTs - prevTarget.time <= 650 &&
-            Math.hypot(e.clientX - prevTarget.clientX, e.clientY - prevTarget.clientY) <= 12;
-          if (!isSecondClickOfDblClick) {
-            const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
-            const feat = hitTestRects(x, y, featureHitsRef.current, 1);
-            const pr = hitTestRects(x, y, primerHitsRef.current, 2);
-
-            if (enz) {
-              lastClickTargetRef.current = {
-                kind: "enzyme",
-                data: enz.data,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                time: nowTs,
-              };
-              propsRef.current.onCutSiteClick?.(enz.data);
-            } else if (feat) {
-              lastClickTargetRef.current = {
-                kind: "feature",
-                data: feat.data,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                time: nowTs,
-              };
-              propsRef.current.onFeatureClick?.(feat.data);
-              const len = propsRef.current.seqLength;
-              if (propsRef.current.construct.topology === "circular") {
-                const span = getFeatureCircularSpan(feat.data, len);
-                if (span.length > 0) {
-                  const sel: SequenceSelection = {
-                    start: span.start,
-                    end: span.end,
-                    wrapsOrigin: span.wrapsOrigin,
-                  };
-                  activeSelectionRef.current = sel;
-                  emitThrottledSelection(sel, true);
-                }
-              } else {
-                const spans = getLinearFeatureSpans(feat.data, len);
-                if (spans.length > 0) {
-                  const sel: SequenceSelection = {
-                    start: spans[0].start,
-                    end: spans[spans.length - 1].end,
-                    wrapsOrigin: false,
-                  };
-                  activeSelectionRef.current = sel;
-                  emitThrottledSelection(sel, true);
-                }
-              }
-            } else if (pr) {
-              lastClickTargetRef.current = {
-                kind: "primer",
-                data: pr.data.primer,
-                clientX: e.clientX,
-                clientY: e.clientY,
-                time: nowTs,
-              };
-              propsRef.current.onPrimerClick?.(pr.data.primer);
-            } else {
-              lastClickTargetRef.current = null;
-              if (activeSelectionRef.current) {
-                activeSelectionRef.current = null;
-                emitThrottledSelection(null, true);
-              }
-              const caretBp = pointToCaretBp(x, y);
-              selectionAnchorRef.current = caretBp;
-              selectionFocusRef.current = caretBp;
-              caretBlinkVisibleRef.current = true;
-              propsRef.current.onCursorChange?.(caretBp);
-            }
-          }
-          canvas.focus({ preventScroll: true });
-        } else {
-          lastClickTargetRef.current = null;
-        }
-
-        drag.mode = "none";
-        drag.moved = false;
-        drag.wrapsOrigin = undefined;
-        drag.codonAnchor = undefined;
-        if (canvas.hasPointerCapture(e.pointerId)) {
-          canvas.releasePointerCapture(e.pointerId);
-        }
-        scheduleRender();
-      },
-      [emitThrottledSelection, pointToCaretBp, scheduleRender]
-    );
-
-    // Shared drag cancellation recovery across pointercancel, lostpointercapture, and blur (H4)
-    const cancelActiveDrag = useCallback(
-      (e?: React.PointerEvent<HTMLCanvasElement> | FocusEvent) => {
-        const drag = dragRef.current;
-        if (drag.mode === "none") return;
-        const wasSelecting =
-          (drag.mode === "select" && drag.moved) ||
-          drag.mode === "resize_start" ||
-          drag.mode === "resize_end";
-        drag.mode = "none";
-        drag.moved = false;
-        drag.wrapsOrigin = undefined;
-        drag.codonAnchor = undefined;
-        const canvas = canvasRef.current;
-        if (
-          canvas &&
-          e &&
-          "pointerId" in e &&
-          typeof e.pointerId === "number" &&
-          canvas.hasPointerCapture(e.pointerId)
-        ) {
-          try {
-            canvas.releasePointerCapture(e.pointerId);
-          } catch {
-            // ignore
-          }
-        }
-        if (wasSelecting) {
-          emitThrottledSelection(activeSelectionRef.current, true);
-        }
-        scheduleRender();
-      },
-      [emitThrottledSelection, scheduleRender]
-    );
-
-    const handlePointerCancel = useCallback(
-      (e: React.PointerEvent<HTMLCanvasElement>) => {
-        touchControllerRef.current?.handlePointerCancel({
-          pointerId: e.pointerId,
-          pointerType: e.pointerType,
-        });
-        cancelActiveDrag(e);
-      },
-      [cancelActiveDrag]
-    );
-
-    // Wire Touch & Apple Pencil gesture controller (2-finger pinch zoom & scroll pan, 500ms long-press, palm rejection)
-    useEffect(() => {
-      const controller = new TouchGestureController({
-        canLongPress: () => Boolean(propsRef.current.onContextMenuCanvas),
-        onCancelSinglePointer: () => {
-          dragRef.current.mode = "none";
-          dragRef.current.moved = false;
-        },
-        onPinchMove: (delta) => {
-          const prevZoom = zoomScaleRef.current;
-          const nextZoom = Math.max(0.75, Math.min(1.75, prevZoom * delta.scaleFactor));
-          zoomScaleRef.current = nextZoom;
-
-          const logicalW = sizeRef.current.width / nextZoom;
-          const logicalH = sizeRef.current.height / nextZoom;
-          if (Math.abs(nextZoom - prevZoom) > 1e-4) {
-            syncAnchoredScroll(logicalW, logicalH);
-          }
-
-          const table = getRowLayoutTable(logicalW);
-          const maxScroll = Math.max(0, table.totalHeight - logicalH);
-          const sc = scrollRef.current;
-          sc.glideActive = false;
-          const nextScroll = Math.max(
-            0,
-            Math.min(maxScroll, sc.scrollTop - delta.dy / nextZoom)
-          );
-          sc.scrollTop = nextScroll;
-          sc.targetScrollTop = nextScroll;
-          scheduleRender();
-        },
-        onLongPress: (evt) => {
-          const canvas = canvasRef.current;
-          const cb = propsRef.current.onContextMenuCanvas;
-          if (!canvas || !cb) return;
-          const synthetic = createSyntheticContextMenuEvent(canvas, evt.clientX, evt.clientY);
-          const zoom = zoomScaleRef.current;
-          const lx = evt.x / zoom;
-          const ly = evt.y / zoom;
-          if (lx < propsRef.current.rowMetrics.gutterWidth - 4) {
-            cb(synthetic, null);
-            return;
-          }
-          const bp = pointToBp(lx, ly);
-          const enz = hitTestRects(lx, ly, enzymeHitsRef.current, 1);
-          const feat = hitTestRects(lx, ly, featureHitsRef.current, 1);
-          const pr = hitTestRects(lx, ly, primerHitsRef.current, 2);
-          cb(synthetic, {
-            bp,
-            site: enz?.data,
-            feature: feat?.data,
-            primer: pr?.data.primer,
-          });
-        },
-      });
-      touchControllerRef.current = controller;
-      return () => {
-        controller.dispose();
-        if (touchControllerRef.current === controller) {
-          touchControllerRef.current = null;
-        }
-      };
-    }, [getRowLayoutTable, pointToBp, scheduleRender, syncAnchoredScroll]);
-
-    useEffect(() => {
-      const onBlur = () => {
-        touchControllerRef.current?.reset();
-        cancelActiveDrag();
-      };
-      window.addEventListener("blur", onBlur);
-      return () => window.removeEventListener("blur", onBlur);
-    }, [cancelActiveDrag]);
-
-    const handlePointerLeave = useCallback(() => {
-      if (dragRef.current.mode === "none") {
-        const needsUpdate =
-          hoverRef.current !== null ||
-          scrollbarHoveredRef.current ||
-          hoveredSelectionHandleRef.current !== null;
-        hoverRef.current = null;
-        scrollbarHoveredRef.current = false;
-        hoveredSelectionHandleRef.current = null;
-        if (lastHoverBpRef.current !== null) {
-          lastHoverBpRef.current = null;
-          propsRef.current.onHoverPositionChange?.(null);
-        }
-        if (needsUpdate) {
-          scheduleRender();
-        }
-      }
-    }, [scheduleRender]);
-
-    const handleContextMenu = useCallback(
-      (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (!propsRef.current.onContextMenuCanvas) return;
-        e.preventDefault();
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const zoom = zoomScaleRef.current;
-        const x = (e.clientX - rect.left) / zoom;
-        const y = (e.clientY - rect.top) / zoom;
-        if (x < propsRef.current.rowMetrics.gutterWidth - 4) {
-          propsRef.current.onContextMenuCanvas(e, null);
-          return;
-        }
-        const bp = pointToBp(x, y);
-        const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
-        const feat = hitTestRects(x, y, featureHitsRef.current, 1);
-        const pr = hitTestRects(x, y, primerHitsRef.current, 2);
-        propsRef.current.onContextMenuCanvas(e, {
-          bp,
-          site: enz?.data,
-          feature: feat?.data,
-          primer: pr?.data.primer,
-        });
-      },
-      [pointToBp]
-    );
-
-    const handleDoubleClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-      const last = lastClickTargetRef.current;
-      lastClickTargetRef.current = null;
-      const now = performance.now();
-      const recentTarget =
-        last &&
-        now - last.time <= 650 &&
-        Math.hypot(e.clientX - last.clientX, e.clientY - last.clientY) <= 12
-          ? last
-          : null;
-
-      if (recentTarget) {
-        e.stopPropagation();
-        if (recentTarget.kind === "enzyme") {
-          propsRef.current.onCutSiteDoubleClick?.(recentTarget.data);
-        } else if (recentTarget.kind === "feature") {
-          propsRef.current.onFeatureDoubleClick?.(recentTarget.data);
-        } else if (recentTarget.kind === "primer") {
-          propsRef.current.onPrimerDoubleClick?.(recentTarget.data);
-        }
-        return;
-      }
-
-      const canvas = canvasRef.current;
-      if (!canvas) return;
-      const rect = canvas.getBoundingClientRect();
-      const zoom = zoomScaleRef.current;
-      const x = (e.clientX - rect.left) / zoom;
-      const y = (e.clientY - rect.top) / zoom;
-      if (x < propsRef.current.rowMetrics.gutterWidth - 4) return;
-
-      const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
-      if (enz) {
-        e.stopPropagation();
-        propsRef.current.onCutSiteDoubleClick?.(enz.data);
-        return;
-      }
-      const feat = hitTestRects(x, y, featureHitsRef.current, 1);
-      if (feat) {
-        e.stopPropagation();
-        propsRef.current.onFeatureDoubleClick?.(feat.data);
-        return;
-      }
-      const pr = hitTestRects(x, y, primerHitsRef.current, 2);
-      if (pr) {
-        e.stopPropagation();
-        propsRef.current.onPrimerDoubleClick?.(pr.data.primer);
-      }
-    }, []);
-
-    const handleClick = useCallback(
-      (e: React.MouseEvent<HTMLCanvasElement>) => {
-        if (e.button !== 0 || e.detail < 3) return;
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const len = propsRef.current.seqLength;
-        if (len <= 0) return;
-
-        const rect = canvas.getBoundingClientRect();
-        const zoom = zoomScaleRef.current;
-        const x = (e.clientX - rect.left) / zoom;
-        const thumb = scrollbarThumbRef.current;
-        if (thumb && x >= thumb.x && x <= thumb.x + thumb.w) return;
-
-        e.preventDefault();
-        e.stopPropagation();
-        lastClickTargetRef.current = null;
-        const sel: SequenceSelection = {
-          start: 0,
-          end: len,
-          wrapsOrigin: false,
-        };
-        selectionAnchorRef.current = 0;
-        selectionFocusRef.current = len;
-        activeSelectionRef.current = sel;
-        emitThrottledSelection(sel, true);
-        canvas.focus({ preventScroll: true });
-        scheduleRender();
-      },
-      [emitThrottledSelection, scheduleRender]
-    );
-
-    const handleKeyDown = useCallback(
-      (e: React.KeyboardEvent<HTMLCanvasElement>) => {
-        const { width, height } = getLogicalSize();
-        const table = getRowLayoutTable(width);
-        const m = table.baseMetrics;
-        const basesPerRow = table.basesPerRow;
-        const len = propsRef.current.seqLength;
-        const maxScroll = Math.max(0, table.totalHeight - height);
-        const sc = scrollRef.current;
-        const isDirect = Boolean(propsRef.current.directEditMode);
-        const isRna = propsRef.current.construct.moleculeType === "RNA";
-        const isProtein = propsRef.current.construct.moleculeType === "protein";
-
-        // Shift+Arrow nudging (1 bp / 1 row) works in both Locked and Direct Edit modes
-        if (
-          e.shiftKey &&
-          !e.metaKey &&
-          !e.ctrlKey &&
-          !e.altKey &&
-          (e.key === "ArrowLeft" ||
-            e.key === "ArrowRight" ||
-            e.key === "ArrowUp" ||
-            e.key === "ArrowDown")
-        ) {
-          e.preventDefault();
-          if (len <= 0) return;
-          const step =
-            e.key === "ArrowLeft"
-              ? -1
-              : e.key === "ArrowRight"
-                ? 1
-                : e.key === "ArrowUp"
-                  ? -basesPerRow
-                  : basesPerRow;
-          const sel = activeSelectionRef.current;
-          if (
-            sel?.wrapsOrigin &&
-            propsRef.current.construct.topology === "circular" &&
-            (step === -1 || step === 1)
-          ) {
-            const nextEnd = ((sel.end + step) % len + len) % len;
-            const nextSel: SequenceSelection = {
-              start: sel.start,
-              end: nextEnd,
-              wrapsOrigin: nextEnd <= sel.start,
-            };
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, true);
-            ensureBpVisible(nextEnd > 0 ? nextEnd - 1 : 0);
-            scheduleRender();
-            return;
-          }
-
-          const anchor =
-            selectionAnchorRef.current ??
-            sel?.start ??
-            propsRef.current.cursorBp ??
-            0;
-          const curFocus = selectionFocusRef.current ?? sel?.end ?? anchor;
-          let nextFocus = Math.max(0, Math.min(len, curFocus + step));
-          if (nextFocus === anchor) {
-            if (isDirect) {
-              selectionAnchorRef.current = anchor;
-              selectionFocusRef.current = anchor;
-              activeSelectionRef.current = null;
-              emitThrottledSelection(null, true);
-              caretBlinkVisibleRef.current = true;
-              propsRef.current.onCursorChange?.(anchor);
-              ensureBpVisible(anchor);
-              scheduleRender();
-              return;
-            }
-            nextFocus =
-              step < 0 ? Math.max(0, anchor - 1) : Math.min(len, anchor + 1);
-            if (nextFocus === anchor) {
-              const s = Math.min(anchor, Math.max(0, len - 1));
-              nextFocus = Math.min(len, s + 1);
-            }
-          }
-          selectionAnchorRef.current = anchor;
-          selectionFocusRef.current = nextFocus;
-          const s = Math.min(anchor, nextFocus);
-          const en = Math.max(anchor, nextFocus);
-          if (en > s) {
-            const nextSel: SequenceSelection = {
-              start: s,
-              end: en,
-              wrapsOrigin: false,
-            };
-            activeSelectionRef.current = nextSel;
-            emitThrottledSelection(nextSel, true);
-            ensureBpVisible(nextFocus > anchor ? Math.max(0, nextFocus - 1) : nextFocus);
-            scheduleRender();
-          }
-          return;
-        }
-
-        // Direct Edit mode: caret navigation, base typing (both lower & Shift+uppercase), Backspace & Delete
-        if (isDirect && !e.metaKey && !e.ctrlKey && !e.altKey) {
-          if (
-            !e.shiftKey &&
-            (e.key === "ArrowLeft" ||
-              e.key === "ArrowRight" ||
-              e.key === "ArrowUp" ||
-              e.key === "ArrowDown")
-          ) {
-            e.preventDefault();
-            const sel = activeSelectionRef.current;
-            let nextCaret: number;
-            if (sel) {
-              nextCaret =
-                e.key === "ArrowLeft" || e.key === "ArrowUp" ? sel.start : sel.end;
-              activeSelectionRef.current = null;
-              emitThrottledSelection(null, true);
-            } else {
-              const cur = propsRef.current.cursorBp ?? 0;
-              const d =
-                e.key === "ArrowLeft"
-                  ? -1
-                  : e.key === "ArrowRight"
-                    ? 1
-                    : e.key === "ArrowUp"
-                      ? -basesPerRow
-                      : basesPerRow;
-              nextCaret = Math.max(0, Math.min(len, cur + d));
-            }
-            caretBlinkVisibleRef.current = true;
-            selectionAnchorRef.current = nextCaret;
-            selectionFocusRef.current = nextCaret;
-            propsRef.current.onCursorChange?.(nextCaret);
-            ensureBpVisible(nextCaret);
-            scheduleRender();
-            return;
-          }
-          if (propsRef.current.stagedEdit) {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.stopPropagation();
-              propsRef.current.onDirectEditKey?.({ kind: "commit" });
-              return;
-            }
-            if (e.key === "Escape") {
-              e.preventDefault();
-              e.stopPropagation();
-              propsRef.current.onDirectEditKey?.({ kind: "cancel" });
-              return;
-            }
-          }
-          if (e.key === "Backspace") {
-            e.preventDefault();
-            caretBlinkVisibleRef.current = true;
-            propsRef.current.onDirectEditKey?.({ kind: "backspace" });
-            return;
-          }
-          if (e.key === "Delete") {
-            e.preventDefault();
-            caretBlinkVisibleRef.current = true;
-            propsRef.current.onDirectEditKey?.({ kind: "delete" });
-            return;
-          }
-          if (!isProtein && e.key.length === 1) {
-            const upper = e.key.toUpperCase();
-            const valid = isRna ? /^[ACGTU]$/.test(upper) : /^[ACGT]$/.test(upper);
-            if (valid) {
-              e.preventDefault();
-              caretBlinkVisibleRef.current = true;
-              propsRef.current.onDirectEditKey?.({
-                kind: "type",
-                base: isRna && upper === "T" ? "U" : upper,
-              });
-              return;
-            }
-          }
-        }
-
-        let delta = 0;
-        const curTopRow = findRowAtY(table.offsets, sc.targetScrollTop);
-        const curRowStep = table.rows[curTopRow]?.rowHeight ?? m.rowHeight;
-
-        if (e.key === "ArrowDown") delta = curRowStep;
-        else if (e.key === "ArrowUp") delta = -(table.rows[Math.max(0, curTopRow - 1)]?.rowHeight ?? curRowStep);
-        else if (e.key === "PageDown") delta = Math.max(curRowStep, height * 0.85);
-        else if (e.key === "PageUp") delta = -Math.max(curRowStep, height * 0.85);
-        else if (e.key === "Home") {
-          e.preventDefault();
-          sc.glideActive = false;
-          sc.targetScrollTop = 0;
-          scheduleRender();
-          return;
-        } else if (e.key === "End") {
-          e.preventDefault();
-          sc.glideActive = false;
-          sc.targetScrollTop = maxScroll;
-          scheduleRender();
-          return;
-        } else {
-          return;
-        }
-
-        e.preventDefault();
-        sc.glideActive = false;
-        sc.targetScrollTop = Math.max(0, Math.min(maxScroll, sc.targetScrollTop + delta));
-        scheduleRender();
-      },
-      [emitThrottledSelection, ensureBpVisible, getLogicalSize, getRowLayoutTable, scheduleRender]
-    );
+    const input: SequenceInput = {
+      refs: canvasRefs,
+      propsRef,
+      getLogicalSize,
+      getRowLayoutTable,
+      scheduleRender,
+      emitThrottledSelection,
+      pointToBp,
+      pointToCaretBp,
+      pointToDragBoundary,
+      syncAnchoredScroll,
+      ensureBpVisible,
+    };
+    useSequenceGestures(input);
+    const {
+      handlePointerDown,
+      handlePointerMove,
+      handlePointerUp,
+      handlePointerCancel,
+      cancelActiveDrag,
+      handlePointerLeave,
+    } = useSequencePointer(input);
+    const {
+      handleContextMenu,
+      handleDoubleClick,
+      handleClick,
+    } = useSequenceClicks(input);
+    const handleKeyDown = useSequenceKeyboard(input);
 
     return (
       <div
