@@ -195,13 +195,18 @@ export interface SequenceCanvasHandle {
   focus: () => void;
 }
 
+// Stable fallbacks for omitted array props: a fresh `[]` default on every render
+// would invalidate the memos that depend on them (cut-site index, variant map).
+const NO_CUT_SITES: CutSite[] = [];
+const NO_ALIGNED_READS: AlignmentResult[] = [];
+
 export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasProps>(
   function SequenceCanvas(
     {
       construct,
-      cutSites = [],
+      cutSites = NO_CUT_SITES,
       alignments,
-      alignedReads = [],
+      alignedReads = NO_ALIGNED_READS,
       extraTranslationFeatures,
       selection = null,
       selectedFeatureId = null,

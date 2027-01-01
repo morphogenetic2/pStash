@@ -1,5 +1,5 @@
 import { useCallback } from "react";
-import { type SequenceSelection } from "./geometry";
+import { nudgeSelection } from "./sequence-selection-nudge";
 import { findRowAtY } from "./adaptive-row-layout";
 import type { SequenceInput } from "./sequence-input";
 
@@ -55,66 +55,34 @@ export function useSequenceKeyboard(input: SequenceInput) {
               : e.key === "ArrowUp"
                 ? -basesPerRow
                 : basesPerRow;
-        const sel = activeSelectionRef.current;
-        if (
-          sel?.wrapsOrigin &&
-          propsRef.current.construct.topology === "circular" &&
-          (step === -1 || step === 1)
-        ) {
-          const nextEnd = ((sel.end + step) % len + len) % len;
-          const nextSel: SequenceSelection = {
-            start: sel.start,
-            end: nextEnd,
-            wrapsOrigin: nextEnd <= sel.start,
-          };
-          activeSelectionRef.current = nextSel;
-          emitThrottledSelection(nextSel, true);
-          ensureBpVisible(nextEnd > 0 ? nextEnd - 1 : 0);
+        const result = nudgeSelection({
+          selection: activeSelectionRef.current,
+          anchor: selectionAnchorRef.current,
+          focus: selectionFocusRef.current,
+          cursorBp: propsRef.current.cursorBp ?? null,
+          step,
+          seqLength: len,
+          circular: propsRef.current.construct.topology === "circular",
+          collapseToCaret: isDirect,
+        });
+        if (!result) return;
+        if (result.kind === "caret") {
+          selectionAnchorRef.current = result.bp;
+          selectionFocusRef.current = result.bp;
+          activeSelectionRef.current = null;
+          emitThrottledSelection(null, true);
+          caretBlinkVisibleRef.current = true;
+          propsRef.current.onCursorChange?.(result.bp);
+          ensureBpVisible(result.bp);
           scheduleRender();
           return;
         }
-
-        const anchor =
-          selectionAnchorRef.current ??
-          sel?.start ??
-          propsRef.current.cursorBp ??
-          0;
-        const curFocus = selectionFocusRef.current ?? sel?.end ?? anchor;
-        let nextFocus = Math.max(0, Math.min(len, curFocus + step));
-        if (nextFocus === anchor) {
-          if (isDirect) {
-            selectionAnchorRef.current = anchor;
-            selectionFocusRef.current = anchor;
-            activeSelectionRef.current = null;
-            emitThrottledSelection(null, true);
-            caretBlinkVisibleRef.current = true;
-            propsRef.current.onCursorChange?.(anchor);
-            ensureBpVisible(anchor);
-            scheduleRender();
-            return;
-          }
-          nextFocus =
-            step < 0 ? Math.max(0, anchor - 1) : Math.min(len, anchor + 1);
-          if (nextFocus === anchor) {
-            const s = Math.min(anchor, Math.max(0, len - 1));
-            nextFocus = Math.min(len, s + 1);
-          }
-        }
-        selectionAnchorRef.current = anchor;
-        selectionFocusRef.current = nextFocus;
-        const s = Math.min(anchor, nextFocus);
-        const en = Math.max(anchor, nextFocus);
-        if (en > s) {
-          const nextSel: SequenceSelection = {
-            start: s,
-            end: en,
-            wrapsOrigin: false,
-          };
-          activeSelectionRef.current = nextSel;
-          emitThrottledSelection(nextSel, true);
-          ensureBpVisible(nextFocus > anchor ? Math.max(0, nextFocus - 1) : nextFocus);
-          scheduleRender();
-        }
+        selectionAnchorRef.current = result.anchor;
+        selectionFocusRef.current = result.focus;
+        activeSelectionRef.current = result.selection;
+        emitThrottledSelection(result.selection, true);
+        ensureBpVisible(result.revealBp);
+        scheduleRender();
         return;
       }
 
