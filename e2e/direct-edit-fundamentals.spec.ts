@@ -130,8 +130,8 @@ test.describe("Tier-1 ApE Fundamentals — Shortcuts, Find, Nudging & Direct Edi
     await expect(hudRangeBtn).toContainText("(10..20)");
     await page.keyboard.press("Escape");
     await expect(findInput).toBeHidden();
-
-    await seqCanvas.focus();
+    await expect(hudRangeBtn).toContainText("(10..20)");
+    await expect(seqCanvas).toBeFocused();
     await page.keyboard.press("Shift+ArrowRight");
     await expect(hudRangeBtn).toContainText("(10..21)");
 

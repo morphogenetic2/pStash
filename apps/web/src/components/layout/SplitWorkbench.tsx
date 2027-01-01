@@ -1322,7 +1322,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
               onKeyDown={(e) => {
                 if (e.key === "Escape") {
                   e.preventDefault();
+                  // The workbench also handles Escape to clear the current selection.
+                  e.stopPropagation();
                   setFindBarOpen(false);
+                  if (showSeq) sequenceRef.current?.focus();
                 } else if (e.key === "Enter") {
                   e.preventDefault();
                   jumpToFindMatch(e.shiftKey ? findIdx - 1 : findIdx + 1);
