@@ -1,3 +1,4 @@
+import { readWorkspace, PRERESET_BACKUP_KEY } from "../../store/workspace-db";
 import React from "react";
 import { AlertTriangle, Download, RefreshCw, XCircle } from "lucide-react";
 
@@ -16,16 +17,18 @@ interface ErrorBoundaryState {
   errorStack?: string;
 }
 
-function downloadRawWorkspaceBackup(): void {
+async function downloadRawWorkspaceBackup(): Promise<void> {
   if (typeof window === "undefined") return;
   try {
     const payload = {
       exportedAt: new Date().toISOString(),
       source: "pstash-error-recovery",
-      workspaceRaw: window.localStorage.getItem("pstash.workbench.v1"),
+      workspaceRaw: JSON.stringify(await readWorkspace()) ?? null,
       prefsRaw: window.localStorage.getItem("pstash.prefs.v1"),
       corruptedBackupRaw: window.localStorage.getItem("pstash.corrupted_backup"),
-      preResetBackupRaw: window.localStorage.getItem("pstash.prereset_backup"),
+      preResetBackupRaw:
+        JSON.stringify(await readWorkspace(PRERESET_BACKUP_KEY)) ??
+        window.localStorage.getItem(PRERESET_BACKUP_KEY),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
       type: "application/json;charset=utf-8",

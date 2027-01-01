@@ -17,11 +17,17 @@ import "@fontsource/source-code-pro/500.css";
 import "@fontsource/source-code-pro/600.css";
 import "@fontsource/source-code-pro/700.css";
 import "./styles/index.css";
-import { App } from "./App";
-import { ErrorBoundary } from "./components/common";
+import { initializeWorkspace } from "./store/workspace-db";
 
-const rootEl = document.getElementById("root");
-if (rootEl) {
+async function start(rootEl: HTMLElement) {
+  try {
+    await initializeWorkspace();
+  } catch (error) {
+    rootEl.textContent = 'Could not open your workspace. Reload to retry. ' + String(error);
+    return;
+  }
+  const { App } = await import("./App");
+  const { ErrorBoundary } = await import("./components/common");
   createRoot(rootEl).render(
     <StrictMode>
       <ErrorBoundary variant="root" paneName="pStash">
@@ -30,3 +36,6 @@ if (rootEl) {
     </StrictMode>,
   );
 }
+
+const root = document.getElementById("root");
+if (root) void start(root);

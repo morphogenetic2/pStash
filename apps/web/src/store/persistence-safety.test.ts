@@ -1,16 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { saveWorkspace } from "./workspace-db";
 import { createBaseConstruct, type Feature } from "@pstash/bio-core";
 import {
   type DiskVaultAdapter,
   setActiveDiskVaultAdapter,
 } from "../lib/disk-vault";
 import {
-  STORAGE_KEY,
   handleBeforeUnloadEvent,
   hydratePersistedDocumentExtras,
   shouldWarnBeforeUnload,
   useWorkbenchStore,
 } from "./workbench-store";
+
+vi.mock("./workspace-db", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./workspace-db")>()),
+  saveWorkspace: vi.fn(async () => {}),
+}));
 
 function createMemoryAdapter(initialFiles: Record<string, string> = {}): {
   adapter: DiskVaultAdapter;
@@ -52,7 +57,8 @@ describe("Persistence Safety Pass", () => {
   const origWindow = (globalThis as unknown as { window?: unknown }).window;
   let storageMap: Map<string, string>;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    vi.mocked(saveWorkspace).mockClear();
     storageMap = new Map<string, string>();
     (globalThis as unknown as { window: unknown }).window = {
       localStorage: {
@@ -70,6 +76,7 @@ describe("Persistence Safety Pass", () => {
     };
     setActiveDiskVaultAdapter(null);
     useWorkbenchStore.getState().resetStarterVault();
+    await vi.waitFor(() => expect(useWorkbenchStore.getState().persistenceStatus).toBe("saved"));
   });
 
   afterEach(() => {
@@ -136,7 +143,7 @@ describe("Persistence Safety Pass", () => {
     );
   });
 
-  it("persists diskSourcesByConstructId, diskUnsavedIds, manualTranslationsByConstruct, and baseColorSchemeByConstruct and hydrates safely", () => {
+  it("persists diskSourcesByConstructId, diskUnsavedIds, manualTranslationsByConstruct, and baseColorSchemeByConstruct and hydrates safely", async () => {
     const c = createBaseConstruct({
       id: "persist-c1",
       name: "pPersist",
@@ -179,11 +186,9 @@ describe("Persistence Safety Pass", () => {
 
     useWorkbenchStore.getState().addManualTranslation(c.id, manualTr);
     useWorkbenchStore.getState().setConstructBaseColorScheme(c.id, "fragment");
-    useWorkbenchStore.getState().flushPersistence();
-
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    expect(raw).toBeTruthy();
-    const parsed = JSON.parse(raw!) as Record<string, unknown>;
+    await useWorkbenchStore.getState().flushPersistence();
+    const parsed = vi.mocked(saveWorkspace).mock.lastCall?.[0];
+    expect(parsed).toBeDefined();
 
     const hydrated = hydratePersistedDocumentExtras(
       parsed as Parameters<typeof hydratePersistedDocumentExtras>[0],
@@ -203,6 +208,29 @@ describe("Persistence Safety Pass", () => {
       "Selection (+1)",
     );
     expect(hydrated.baseColorSchemeByConstruct[c.id]).toBe("fragment");
+  });
+
+  it("keeps a failed commit visible until retry finishes", async () => {
+    vi.mocked(saveWorkspace).mockRejectedValueOnce(new Error("quota"));
+    expect(await useWorkbenchStore.getState().retryPersist()).toBe(false);
+    expect(useWorkbenchStore.getState().persistenceStatus).toBe("failed");
+    expect(await useWorkbenchStore.getState().retryPersist()).toBe(true);
+    expect(useWorkbenchStore.getState().persistenceStatus).toBe("saved");
+  });
+
+  it("keeps newer edits dirty when an older transaction commits", async () => {
+    let finish!: () => void;
+    vi.mocked(saveWorkspace).mockImplementationOnce(() => new Promise<void>((resolve) => {
+      finish = resolve;
+    }));
+    const first = useWorkbenchStore.getState().retryPersist();
+    const id = useWorkbenchStore.getState().constructs[0].id;
+    useWorkbenchStore.getState().renameConstruct(id, "Newer name");
+    finish();
+    await first;
+    expect(useWorkbenchStore.getState().persistenceStatus).toBe("saving");
+    await useWorkbenchStore.getState().flushPersistence();
+    expect(useWorkbenchStore.getState().persistenceStatus).toBe("saved");
   });
 
   it("warns on beforeunload only when disk-backed constructs have unsaved edits", () => {

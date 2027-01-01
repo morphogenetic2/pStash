@@ -6,16 +6,16 @@
  * multi-format file import/export, migration bundles, toasts, and live WS sync events.
  *
  * Durability architecture:
- * - Durable workspace documents live under `pstash.workbench.v1`.
+ * - IndexedDB stores workspace documents under `pstash.workbench.v1`.
  * - Transient UI preferences (theme, colorBlindSafe, panel widths, polymerase, etc.)
  *   live under `pstash.prefs.v1` so toggling theme in one tab NEVER overwrites
  *   another tab's document edits.
  * - Persistence failures (e.g. QuotaExceededError) surface explicit `persistenceStatus: "failed"`
  *   so the UI renders a persistent recovery banner instead of failing silently.
- * - Cross-window `storage` events reconcile edits cleanly, and pending writes flush on
- *   `beforeunload` / `pagehide`.
+ * - BroadcastChannel announces commits. Hide and unload events start pending writes.
  */
 
+import { readWorkspace, saveWorkspace, takeInitialWorkspace } from "./workspace-db";
 import { create } from "zustand";
 import { type SaveFileResult, saveExportFile } from "../lib/file-export";
 import {
@@ -248,10 +248,10 @@ interface UndoEntry {
   approxBytes: number;
 }
 
-export const STORAGE_KEY = "pstash.workbench.v1";
+export { STORAGE_KEY, PRERESET_BACKUP_KEY } from "./workspace-db";
 export const PREFS_KEY = "pstash.prefs.v1";
 export const CORRUPTED_BACKUP_KEY = "pstash.corrupted_backup";
-export const PRERESET_BACKUP_KEY = "pstash.prereset_backup";
+
 
 const MAX_HISTORY = 50;
 const MAX_HISTORY_BYTES = 8 * 1024 * 1024; // 8 MiB memory budget for undo/redo snapshots
@@ -869,35 +869,6 @@ function clampNumber(val: unknown, min: number, max: number, fallback: number): 
   return Math.max(min, Math.min(max, Math.round(n)));
 }
 
-function loadPersistedDocs(): {
-  snapshot: PersistedDocumentsSnapshot | null;
-  corrupted: boolean;
-} {
-  if (typeof window === "undefined") return { snapshot: null, corrupted: false };
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { snapshot: null, corrupted: false };
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      try {
-        window.localStorage.setItem(CORRUPTED_BACKUP_KEY, raw);
-      } catch {
-        // ignore
-      }
-      return { snapshot: null, corrupted: true };
-    }
-    return { snapshot: parsed as PersistedDocumentsSnapshot, corrupted: false };
-  } catch {
-    try {
-      const raw = window.localStorage.getItem(STORAGE_KEY);
-      if (raw) window.localStorage.setItem(CORRUPTED_BACKUP_KEY, raw);
-    } catch {
-      // ignore
-    }
-    return { snapshot: null, corrupted: true };
-  }
-}
-
 function loadPersistedPrefs(
   legacyDocs: PersistedDocumentsSnapshot | null,
 ): PersistedPrefsSnapshot {
@@ -913,7 +884,7 @@ function loadPersistedPrefs(
   } catch {
     // ignore malformed prefs
   }
-  // Fall back to legacy prefs stored inside pstash.workbench.v1
+  // Fall back to preferences bundled with older documents.
   if (!legacyDocs) return {};
   return {
     theme: legacyDocs.theme,
@@ -1049,7 +1020,13 @@ function schedulePersistNoteToVault(
   noteDiskTimers.set(note.id, timer);
 }
 
-function writeDocsNow(state: WorkbenchState): { ok: boolean; error: string | null } {
+const workspaceCommits = typeof window !== "undefined" && typeof BroadcastChannel !== "undefined"
+  ? new BroadcastChannel("pstash.workspace.commits")
+  : null;
+let revision = 0;
+let lastCommit: Promise<unknown> | undefined;
+
+async function writeDocsNow(state: WorkbenchState, reset: boolean) {
   if (typeof window === "undefined") return { ok: true, error: null };
   try {
     const liveIds = new Set(state.constructs.map((c) => c.id));
@@ -1088,8 +1065,8 @@ function writeDocsNow(state: WorkbenchState): { ok: boolean; error: string | nul
       baseColorSchemeByConstruct,
       savedAt: new Date().toISOString(),
     };
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-    pendingDocWrite = false;
+    await saveWorkspace(snapshot, reset);
+    workspaceCommits?.postMessage(snapshot.savedAt);
     return { ok: true, error: null };
   } catch (err) {
     const msg =
@@ -1187,30 +1164,37 @@ function cancelScheduledDocSave(): void {
   pendingDocWrite = false;
 }
 
+type SetPersistence = (partial: Partial<WorkbenchState>) => void;
+
+async function commitDocs(state: WorkbenchState, setState: SetPersistence, reset = false) {
+  cancelScheduledDocSave();
+  const current = ++revision;
+  setState({ persistenceStatus: "saving", persistenceError: null });
+  const write = writeDocsNow(state, reset);
+  lastCommit = write;
+  const result = await write;
+  if (lastCommit === write) lastCommit = undefined;
+  // An older transaction must never clear newer unsaved edits.
+  if (current === revision) {
+    if (result.ok) {
+      setState({ persistenceStatus: "saved", persistenceError: null, dirtyConstructIds: [] });
+    } else {
+      setState({ persistenceStatus: "failed", persistenceError: result.error });
+    }
+  }
+  return result;
+}
+
 function schedulePersistDocs(
   getState: () => WorkbenchState,
-  setState: (partial: Partial<WorkbenchState>) => void,
+  setState: SetPersistence,
 ): void {
   if (typeof window === "undefined") return;
   if (docSaveTimer) clearTimeout(docSaveTimer);
+  revision++;
   pendingDocWrite = true;
   setState({ persistenceStatus: "saving", persistenceError: null });
-  docSaveTimer = setTimeout(() => {
-    docSaveTimer = null;
-    const res = writeDocsNow(getState());
-    if (res.ok) {
-      setState({
-        persistenceStatus: "saved",
-        persistenceError: null,
-        dirtyConstructIds: [],
-      });
-    } else {
-      setState({
-        persistenceStatus: "failed",
-        persistenceError: res.error,
-      });
-    }
-  }, 250);
+  docSaveTimer = setTimeout(() => void commitDocs(getState(), setState), 250);
 }
 
 let themeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1870,8 +1854,8 @@ export interface WorkbenchState {
   ) => Promise<boolean>;
   clearPendingContigTraces: () => void;
   setVerifySubMode: (mode: "verify" | "contig") => void;
-  retryPersist: () => boolean;
-  flushPersistence: () => void;
+  retryPersist: () => Promise<boolean>;
+  flushPersistence: () => Promise<void>;
   applyMigrationBundle: (
     bundle: MigrationBundle,
     conflictStrategy: MigrationConflictStrategy,
@@ -1887,8 +1871,7 @@ export interface WorkbenchState {
   trimMemoryForWarning: () => void;
 }
 
-const { snapshot: persistedDocs, corrupted: corruptedStorageRecovered } =
-  loadPersistedDocs();
+const persistedDocs = (takeInitialWorkspace() ?? null) as PersistedDocumentsSnapshot | null;
 const persistedPrefs = loadPersistedPrefs(persistedDocs);
 
 // Distinguish absent keys from deliberate empty arrays!
@@ -2233,7 +2216,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   persistenceStatus: "saved",
   persistenceError: null,
-  corruptedStorageRecovered,
+  corruptedStorageRecovered: false,
 
   toasts: [],
   wsBridgeStatus: "disconnected",
@@ -3464,17 +3447,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return state.saveConstructToVault(active.id, invokeFn);
     }
 
-    cancelScheduledDocSave();
-    const res = writeDocsNow(get());
-    if (!res.ok) {
-      set({ persistenceStatus: "failed", persistenceError: res.error });
-      return false;
-    }
-    set({
-      persistenceStatus: "saved",
-      persistenceError: null,
-      dirtyConstructIds: [],
-    });
+    const res = await commitDocs(get(), set);
+    if (!res.ok) return false;
 
     state.addToast({
       kind: "success",
@@ -5645,19 +5619,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  retryPersist: () => {
-    cancelScheduledDocSave();
-    const res = writeDocsNow(get());
+  retryPersist: async () => {
+    const res = await commitDocs(get(), set);
     if (res.ok) {
-      set({
-        persistenceStatus: "saved",
-        persistenceError: null,
-        dirtyConstructIds: [],
-      });
       get().addToast({ kind: "success", title: "Workspace saved to local storage" });
       return true;
     }
-    set({ persistenceStatus: "failed", persistenceError: res.error });
     get().addToast({
       kind: "error",
       title: "Save failed again",
@@ -5666,7 +5633,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     return false;
   },
 
-  flushPersistence: () => {
+  flushPersistence: async () => {
     if (pendingNoteWrites.size > 0 || noteDiskTimers.size > 0) {
       const pendingIds = Array.from(
         new Set([...noteDiskTimers.keys(), ...pendingNoteWrites.keys()]),
@@ -5679,18 +5646,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void flushSingleNoteWriteToVault(noteId, get, set);
       }
     }
-    if (!pendingDocWrite && !docSaveTimer) return;
-    cancelScheduledDocSave();
-    const res = writeDocsNow(get());
-    if (res.ok) {
-      set({
-        persistenceStatus: "saved",
-        persistenceError: null,
-        dirtyConstructIds: [],
-      });
-    } else {
-      set({ persistenceStatus: "failed", persistenceError: res.error });
-    }
+    if (pendingDocWrite || docSaveTimer) await commitDocs(get(), set);
+    else await lastCommit;
   },
 
   applyMigrationBundle: (bundle, conflictStrategy, dryRun = false) => {
@@ -6068,18 +6025,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     setActiveDiskVaultAdapter(null);
     importGenerationCounter += 1;
 
-    // 2. Preserve a pre-reset recovery snapshot in localStorage (best-effort)
-    if (typeof window !== "undefined") {
-      try {
-        const prevRaw = window.localStorage.getItem(STORAGE_KEY);
-        if (prevRaw) {
-          window.localStorage.setItem(PRERESET_BACKUP_KEY, prevRaw);
-        }
-      } catch {
-        // ignore if quota full
-      }
-    }
-
     const starters = createStarterConstructs();
     const notes = buildStarterNotes();
     const oligos = buildStarterOligos();
@@ -6118,22 +6063,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       undoStack: [],
       redoStack: [],
       dirtyConstructIds: [],
-      persistenceStatus: "saved",
+      persistenceStatus: "saving",
       persistenceError: null,
     });
 
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // ignore
-      }
-    }
-
-    get().addToast({
-      kind: "info",
-      title: "Reset workspace to starter plasmids",
-      description: "Previous snapshot backed up locally for recovery.",
+    void commitDocs(get(), set, true).then(({ ok }) => {
+      if (ok) get().addToast({ kind: "info", title: "Reset workspace to starter plasmids" });
     });
   },
 
@@ -6156,8 +6091,8 @@ export function handleBeforeUnloadEvent(
   e: Pick<BeforeUnloadEvent, "preventDefault"> & { returnValue?: unknown },
 ): void {
   const state = useWorkbenchStore.getState();
-  state.flushPersistence();
-  if (shouldWarnBeforeUnload(state)) {
+  void state.flushPersistence();
+  if (lastCommit || state.persistenceStatus === "failed" || shouldWarnBeforeUnload(state)) {
     e.preventDefault();
     e.returnValue = "";
   }
@@ -6170,6 +6105,9 @@ if (typeof window !== "undefined") {
   };
   window.addEventListener("beforeunload", handleBeforeUnloadEvent);
   window.addEventListener("pagehide", flushOnPageHide);
+  window.document?.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushOnPageHide();
+  });
 
   window.addEventListener("storage", (e: StorageEvent) => {
     if (e.key === PREFS_KEY && e.newValue) {
@@ -6237,47 +6175,52 @@ if (typeof window !== "undefined") {
       } catch {
         // ignore
       }
-    } else if (e.key === STORAGE_KEY && e.newValue) {
-      try {
-        const docs = JSON.parse(e.newValue) as PersistedDocumentsSnapshot;
-        if (!docs || typeof docs !== "object") return;
-        const constructs = Array.isArray(docs.constructs)
-          ? hydrateConstructList(docs.constructs)
-          : useWorkbenchStore.getState().constructs;
-        const validIds = new Set(constructs.map((c) => c.id));
-        const openTabIds = Array.isArray(docs.openTabIds)
-          ? docs.openTabIds.filter((id): id is string => typeof id === "string" && validIds.has(id))
-          : useWorkbenchStore.getState().openTabIds.filter((id) => validIds.has(id));
-        const activeConstructId =
-          typeof docs.activeConstructId === "string" && validIds.has(docs.activeConstructId)
-            ? docs.activeConstructId
-            : (openTabIds[0] ?? constructs[0]?.id ?? null);
+    }
+  });
 
-        useWorkbenchStore.setState({
-          constructs,
-          constructRevisions: buildRevisionsMap(constructs),
-          openTabIds,
-          activeConstructId,
-          oligos: Array.isArray(docs.oligos) ? docs.oligos : useWorkbenchStore.getState().oligos,
-          notes: Array.isArray(docs.notes) ? docs.notes : useWorkbenchStore.getState().notes,
-          customFeatures: Array.isArray(docs.customFeatures)
-            ? docs.customFeatures
-            : useWorkbenchStore.getState().customFeatures,
-          customEnzymeSets: Array.isArray(docs.customEnzymeSets)
-            ? docs.customEnzymeSets
-            : useWorkbenchStore.getState().customEnzymeSets,
-          customLadders: Array.isArray(docs.customLadders)
-            ? docs.customLadders
-            : useWorkbenchStore.getState().customLadders,
-          activeEnzymes: Array.isArray(docs.activeEnzymes)
-            ? docs.activeEnzymes
-            : useWorkbenchStore.getState().activeEnzymes,
-          persistenceStatus: "saved",
-          persistenceError: null,
-        });
-      } catch {
-        // ignore malformed cross-window payload
+  workspaceCommits?.addEventListener("message", async () => {
+    const before = revision;
+    try {
+      const docs = (await readWorkspace()) as PersistedDocumentsSnapshot | undefined;
+      if (!docs || before !== revision || useWorkbenchStore.getState().persistenceStatus !== "saved") {
+        return;
       }
+      const constructs = Array.isArray(docs.constructs)
+        ? hydrateConstructList(docs.constructs)
+        : useWorkbenchStore.getState().constructs;
+      const validIds = new Set(constructs.map((c) => c.id));
+      const openTabIds = Array.isArray(docs.openTabIds)
+        ? docs.openTabIds.filter((id): id is string => typeof id === "string" && validIds.has(id))
+        : useWorkbenchStore.getState().openTabIds.filter((id) => validIds.has(id));
+      const activeConstructId =
+        typeof docs.activeConstructId === "string" && validIds.has(docs.activeConstructId)
+          ? docs.activeConstructId
+          : (openTabIds[0] ?? constructs[0]?.id ?? null);
+
+      useWorkbenchStore.setState({
+        constructs,
+        constructRevisions: buildRevisionsMap(constructs),
+        openTabIds,
+        activeConstructId,
+        oligos: Array.isArray(docs.oligos) ? docs.oligos : useWorkbenchStore.getState().oligos,
+        notes: Array.isArray(docs.notes) ? docs.notes : useWorkbenchStore.getState().notes,
+        customFeatures: Array.isArray(docs.customFeatures)
+          ? docs.customFeatures
+          : useWorkbenchStore.getState().customFeatures,
+        customEnzymeSets: Array.isArray(docs.customEnzymeSets)
+          ? docs.customEnzymeSets
+          : useWorkbenchStore.getState().customEnzymeSets,
+        customLadders: Array.isArray(docs.customLadders)
+          ? docs.customLadders
+          : useWorkbenchStore.getState().customLadders,
+        activeEnzymes: Array.isArray(docs.activeEnzymes)
+          ? docs.activeEnzymes
+          : useWorkbenchStore.getState().activeEnzymes,
+        persistenceStatus: "saved",
+        persistenceError: null,
+      });
+    } catch {
+      // A failed refresh must leave the current workspace intact.
     }
   });
 }
