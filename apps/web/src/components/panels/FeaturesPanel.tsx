@@ -674,6 +674,7 @@ export const FeaturesPanel: React.FC<InspectorPanelProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            data-app-undo
             placeholder="Filter features by name, type, or note..."
             aria-label="Filter features"
             className={`w-full rounded-md py-1.5 pl-8 pr-7 text-xs ${p.input}`}

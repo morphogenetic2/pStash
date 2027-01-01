@@ -1106,6 +1106,7 @@ export const LabNotesPanel: React.FC<
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            data-app-undo
             placeholder="Search ELN notes, tags, [[@plasmid]]..."
             aria-label="Search lab notes"
             className={`w-full rounded-md border py-1.5 pr-7 pl-8 text-xs outline-none transition-colors ${t.inputBg}`}
@@ -1404,6 +1405,7 @@ export const LabNotesPanel: React.FC<
                       type="text"
                       value={pickerFilter}
                       onChange={(e) => setPickerFilter(e.target.value)}
+                      data-app-undo
                       placeholder="Filter plasmids or Registry IDs (STR, OLG, PLM)..."
                       autoFocus={inlineTriggerStart === null}
                       className={`mb-1.5 w-full rounded border px-2 py-1 text-[11px] outline-none ${t.inputBg}`}

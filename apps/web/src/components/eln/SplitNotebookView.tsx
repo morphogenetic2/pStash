@@ -1563,6 +1563,7 @@ export const SplitNotebookView: React.FC<SplitNotebookViewProps> = ({
                       type="text"
                       value={noteQuery}
                       onChange={(e) => setNoteQuery(e.target.value)}
+                      data-app-undo
                       placeholder="Search notes, #tags, [[@construct]]..."
                       autoFocus
                       className={`w-full rounded-md border py-1.5 pr-7 pl-8 text-xs outline-none ${t.inputBg}`}
@@ -2008,6 +2009,7 @@ export const SplitNotebookView: React.FC<SplitNotebookViewProps> = ({
                           type="text"
                           value={linkFilter}
                           onChange={(e) => setLinkFilter(e.target.value)}
+                          data-app-undo
                           placeholder="Filter constructs or PLM / OLG / STR IDs..."
                           autoFocus={linkTriggerStart === null}
                           className={`mb-1.5 w-full rounded border px-2 py-1 text-[11px] outline-none ${t.inputBg}`}

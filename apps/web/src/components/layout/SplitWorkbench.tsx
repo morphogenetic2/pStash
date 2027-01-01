@@ -1422,6 +1422,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
                     ? "Find peptide motif (e.g. MVSKG)"
                     : "Find feature or enzyme name (e.g. eGFP, EcoRI)"
               }
+              data-app-undo
               aria-label="Search sequence, peptide, feature, or enzyme"
               className={`flex-1 min-w-0 bg-transparent text-xs font-mono ${
                 isDark

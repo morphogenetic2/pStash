@@ -1086,6 +1086,7 @@ export const DiskFolderTree: React.FC<DiskFolderTreeProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            data-app-undo
             placeholder="Filter folders & plasmids..."
             aria-label="Filter folder tree"
             className={`w-full rounded-md border pl-8 pr-7 py-1 text-xs outline-none ${t.inputBg}`}

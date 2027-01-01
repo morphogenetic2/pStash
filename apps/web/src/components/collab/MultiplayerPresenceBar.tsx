@@ -1111,6 +1111,7 @@ export const MultiplayerPresenceBar: React.FC<MultiplayerPresenceBarProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
+                  data-app-undo
                   placeholder="Filter comments or @mentions…"
                   className={`w-48 pl-7 ${inputClass}`}
                 />

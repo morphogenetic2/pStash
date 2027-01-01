@@ -690,6 +690,7 @@ export const OligoLibraryPanel: React.FC<OligoLibraryPanelProps> = ({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            data-app-undo
             placeholder="Search oligos, sequences, constructs..."
             aria-label="Search oligos"
             className={`w-full rounded-md border py-1.5 pr-7 pl-8 text-xs outline-none transition-colors ${t.inputBg}`}

@@ -48,6 +48,7 @@ import {
   useStrictOffline,
 } from "./lib/offline";
 import { buildUiContextSnapshot } from "./lib/ai-client";
+import { prefersAppUndo } from "./lib/app-undo";
 import { applyPStashDeepLink } from "./lib/deep-link-nav";
 import { pickMobileFiles } from "./lib/file-export";
 import {
@@ -124,8 +125,13 @@ function selectAllInWorkbench(event?: KeyboardEvent) {
 }
 
 // Native menu accelerators may consume the key before WebView2 receives keydown.
+// Text fields keep their own undo, except search/filter boxes (see prefersAppUndo).
+function ownsTextUndo(target: EventTarget | null): boolean {
+  return isEditableElement(target) && !prefersAppUndo(target);
+}
+
 function applyHistory(action: "undo" | "redo", event?: KeyboardEvent) {
-  if (isEditableElement(event?.target ?? null) || isEditableElement(document.activeElement)) {
+  if (ownsTextUndo(event?.target ?? null) || ownsTextUndo(document.activeElement)) {
     // When the menu consumed the shortcut, explicitly invoke the focused editor's history.
     if (!event) document.execCommand(action);
     return;

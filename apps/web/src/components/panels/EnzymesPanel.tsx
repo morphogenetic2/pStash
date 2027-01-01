@@ -752,6 +752,7 @@ export const EnzymesPanel: React.FC<EnzymesPanelProps> = ({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              data-app-undo
               placeholder="Search enzyme or motif (e.g. GAATTC)..."
               aria-label="Search restriction enzymes or motifs"
               className={`w-full rounded-md py-1 pl-8 pr-6 text-xs ${p.input}`}

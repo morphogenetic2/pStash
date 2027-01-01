@@ -1015,6 +1015,7 @@ export const VaultExplorer: React.FC<VaultExplorerProps> = ({
                 }
               }
             }}
+            data-app-undo
             placeholder="Filter constructs, tags, resistance..."
             title="Filter by construct name, feature, tag, resistance, or ≥8 bp DNA motif"
             aria-label="Filter constructs"
