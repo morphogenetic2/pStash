@@ -102,6 +102,65 @@ function isEditableElement(target: EventTarget | null): boolean {
   return false;
 }
 
+function selectAllInWorkbench(event?: KeyboardEvent) {
+  const store = useWorkbenchStore.getState();
+  if (
+    isEditableElement(event?.target ?? null) ||
+    isEditableElement(document.activeElement) ||
+    store.viewMode === "notebook" ||
+    document.querySelector('[aria-modal="true"], [data-inline-staged-edit="true"]')
+  ) {
+    if (!event) document.execCommand("selectAll");
+    return;
+  }
+  const active = store.constructs.find((c) => c.id === store.activeConstructId);
+  if (!active?.sequence.length) return;
+  event?.preventDefault();
+  store.setSelection({ start: 0, end: active.sequence.length, wrapsOrigin: false });
+  if (store.viewMode === "split" || store.viewMode === "sequence") {
+    document.querySelector<HTMLCanvasElement>('canvas[aria-label*="sequence viewer"]')
+      ?.focus({ preventScroll: true });
+  }
+}
+
+// Native menu accelerators may consume the key before WebView2 receives keydown.
+function applyHistory(action: "undo" | "redo", event?: KeyboardEvent) {
+  if (isEditableElement(event?.target ?? null) || isEditableElement(document.activeElement)) {
+    // When the menu consumed the shortcut, explicitly invoke the focused editor's history.
+    if (!event) document.execCommand(action);
+    return;
+  }
+  if (document.querySelector('[data-inline-staged-edit="true"]')) {
+    if (!event && action === "undo") window.dispatchEvent(new Event("pstash:cancel-inline-edit"));
+    return;
+  }
+  const store = useWorkbenchStore.getState();
+  const anyModalOpen =
+    store.commandPaletteOpen ||
+    store.settingsOpen ||
+    store.migrationWizardOpen ||
+    store.wizardState.isOpen ||
+    store.newConstructOpen ||
+    store.quickStartOpen ||
+    store.shortcutsOpen ||
+    store.scientificValidationOpen ||
+    store.guideOpen ||
+    store.limsOpen ||
+    Boolean(store.activeProposalId) ||
+    store.wave1ToolsOpen ||
+    store.wave2StudioOpen ||
+    store.campaignBoardOpen ||
+    store.orderPlannerOpen ||
+    store.collabModalOpen ||
+    Boolean(store.saveToFolderConstructId) ||
+    Boolean(document.querySelector('[aria-modal="true"]'));
+  if (anyModalOpen) return;
+
+  event?.preventDefault();
+  event?.stopPropagation();
+  store[action]();
+}
+
 function decodeBase64ToBytes(base64: string): Uint8Array {
   const binary = window.atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -669,6 +728,15 @@ export function App() {
           const id = evt.payload;
           const store = useWorkbenchStore.getState();
           switch (id) {
+            case "edit.select_all":
+              selectAllInWorkbench();
+              break;
+            case "edit.undo":
+              applyHistory("undo");
+              break;
+            case "edit.redo":
+              applyHistory("redo");
+              break;
             case "file.new":
               store.setNewConstructOpen(true);
               break;
@@ -823,26 +891,9 @@ export function App() {
         mod &&
         !e.shiftKey &&
         !e.altKey &&
-        e.key.toLowerCase() === "a" &&
-        !isEditableElement(e.target) &&
-        store.viewMode !== "notebook"
+        e.key.toLowerCase() === "a"
       ) {
-        const active = store.constructs.find((c) => c.id === store.activeConstructId);
-        if (active && active.sequence.length > 0) {
-          e.preventDefault();
-          store.setSelection({
-            start: 0,
-            end: active.sequence.length,
-            wrapsOrigin: false,
-          });
-          if (store.viewMode === "split" || store.viewMode === "sequence") {
-            (
-              document.querySelector(
-                'canvas[aria-label*="sequence viewer"]',
-              ) as HTMLCanvasElement | null
-            )?.focus({ preventScroll: true });
-          }
-        }
+        selectAllInWorkbench(e);
         return;
       }
 
@@ -1014,43 +1065,7 @@ export function App() {
         (lowerKey === "y" || (!isAsciiLetter && e.code === "KeyY"));
       if (!isUndoKey && !isRedoYKey) return;
 
-      // Let inline staged sequence edit cancel itself on Ctrl+Z
-      if (document.querySelector('[data-inline-staged-edit="true"]')) return;
-
-      const store = useWorkbenchStore.getState();
-      const anyModalOpen =
-        store.commandPaletteOpen ||
-        store.settingsOpen ||
-        store.migrationWizardOpen ||
-        store.wizardState.isOpen ||
-        store.newConstructOpen ||
-        store.quickStartOpen ||
-        store.shortcutsOpen ||
-        store.scientificValidationOpen ||
-        store.guideOpen ||
-        store.limsOpen ||
-        Boolean(store.activeProposalId) ||
-        store.wave1ToolsOpen ||
-        store.wave2StudioOpen ||
-        store.campaignBoardOpen ||
-        store.orderPlannerOpen ||
-        store.collabModalOpen ||
-        Boolean(store.saveToFolderConstructId) ||
-        Boolean(document.querySelector('[aria-modal="true"]'));
-      if (anyModalOpen) return;
-
-      // Preserve native text undo only when focus is inside a connected, writable text field
-      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
-        return;
-      }
-
-      e.preventDefault();
-      e.stopPropagation();
-      if (isRedoYKey || e.shiftKey) {
-        store.redo();
-      } else {
-        store.undo();
-      }
+      applyHistory(isRedoYKey || e.shiftKey ? "redo" : "undo", e);
     };
 
     window.addEventListener("keydown", onUndoRedoCapture, true);

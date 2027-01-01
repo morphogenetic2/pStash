@@ -187,9 +187,11 @@ export const InlineSequenceEditPopover: React.FC<InlineSequenceEditPopoverProps>
       onPasteSequence(text);
     };
 
+    window.addEventListener("pstash:cancel-inline-edit", onCancel);
     window.addEventListener("keydown", onKeyDown, true);
     window.addEventListener("paste", onPaste, true);
     return () => {
+      window.removeEventListener("pstash:cancel-inline-edit", onCancel);
       window.removeEventListener("keydown", onKeyDown, true);
       window.removeEventListener("paste", onPaste, true);
     };

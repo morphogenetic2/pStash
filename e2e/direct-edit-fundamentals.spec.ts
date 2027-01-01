@@ -61,6 +61,35 @@ test.describe("Tier-1 ApE Fundamentals — Shortcuts, Find, Nudging & Direct Edi
     expect(consoleErrors, `Console errors:\n${consoleErrors.join("\n")}`).toEqual([]);
   });
 
+  test("Sense translation supports immediate undo and redo after refocusing the canvas", async ({ page }) => {
+    await page.getByRole("group", { name: "Workbench layout view" })
+      .getByRole("button", { name: "Sequence", exact: true }).click();
+    const canvas = page.locator('canvas[aria-label*="Double-stranded DNA sequence viewer"]').first();
+    await waitForCanvasReady(page);
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error("Sequence canvas is missing");
+    await page.mouse.move(box.x + 110, box.y + 47);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 230, box.y + 138, { steps: 10 });
+    await page.mouse.up();
+    await canvas.click({ position: { x: 145, y: 47 }, button: "right" });
+    await page.getByText("Translate selection", { exact: true }).hover();
+    await page.getByText("Sense", { exact: true }).last().click();
+
+    const undo = page.locator('header button[title^="Undo: Translate"]');
+    const redo = page.locator('header button[title^="Redo: Translate"]');
+    await expect(undo).toBeVisible();
+    await page.keyboard.press("Control+z");
+    await expect(redo).toBeVisible();
+    await page.keyboard.press("Control+y");
+    await expect(undo).toBeVisible();
+    await canvas.click({ position: { x: 110, y: 47 } });
+    await page.keyboard.press("Control+z");
+    await expect(redo).toBeVisible();
+    await page.keyboard.press("Control+Shift+z");
+    await expect(undo).toBeVisible();
+  });
+
   test("1. Safe lock by default, Cmd+A full select, Shift+Arrow nudging, and Cmd+C copy", async ({
     page,
   }) => {
@@ -82,7 +111,7 @@ test.describe("Tier-1 ApE Fundamentals — Shortcuts, Find, Nudging & Direct Edi
     await seqCanvas.click({ position: { x: 180, y: 58 } });
     await page.keyboard.press("a");
     await page.waitForTimeout(100);
-    await expect(page.getByRole("button", { name: /Undo \(/i })).toBeDisabled();
+    await expect(page.locator("header").getByRole("button", { name: /Undo \(/i })).toBeDisabled();
     expect(await readActiveFooterBp(page)).toBe(initialBp);
 
     // Cmd+A selects entire plasmid
@@ -155,13 +184,16 @@ test.describe("Tier-1 ApE Fundamentals — Shortcuts, Find, Nudging & Direct Edi
     await expect(toggleBtn).toContainText("Editing");
     await expect(page.locator("footer")).toContainText(/Direct Edit · Caret bp/i);
 
-    // Typing GAATTC inserts +6 bp; Backspace deletes 1 bp; Cmd+Z restores
+    // Direct edits are staged until Enter commits the change.
     await page.keyboard.type("GAATTC");
+    await expect(page.locator('[data-inline-staged-edit="true"]')).toBeVisible();
+    await page.keyboard.press("Enter");
     await expect
       .poll(async () => await readActiveFooterBp(page), { timeout: 3000 })
       .toBe(initialBp + 6);
 
     await page.keyboard.press("Backspace");
+    await page.keyboard.press("Enter");
     await expect
       .poll(async () => await readActiveFooterBp(page), { timeout: 3000 })
       .toBe(initialBp + 5);
