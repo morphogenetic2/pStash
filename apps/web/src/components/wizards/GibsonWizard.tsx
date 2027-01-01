@@ -17,6 +17,7 @@ import {
   FileText,
   FlipHorizontal2,
   Layers,
+  Link2,
   Plus,
   Sparkles,
   Thermometer,
@@ -42,6 +43,11 @@ import {
 } from "./shared";
 import { MetricHelpPopover, SCIENTIFIC_HELP } from "../panels/MetricHelpPopover";
 import { useWorkbenchStore } from "../../store/workbench-store";
+import {
+  describeAttachmentPlan,
+  describeUnresolvedFragments,
+  planPrimerTemplateAttachments,
+} from "../../lib/attach-primers-to-templates";
 import {
   GIBSON_INVERSE_SELECTION_ID,
   GIBSON_SELECTION_ID,
@@ -158,6 +164,10 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
   const selectionsByConstructId = useWorkbenchStore(
     (s) => s.selectionsByConstructId,
   );
+  const attachPrimers = useWorkbenchStore((s) => s.attachPrimersToTemplates);
+  const setAttachPrimers = useWorkbenchStore((s) => s.setAttachPrimersToTemplates);
+  const updateConstruct = useWorkbenchStore((s) => s.updateConstruct);
+  const addToast = useWorkbenchStore((s) => s.addToast);
 
   const { dnaConstructs, excludedCount } = useMemo(
     () => filterDnaConstructs(constructs),
@@ -302,6 +312,13 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
   const resolvedParts = useMemo(() => {
     const valid: CloningPart[] = [];
     const errors: string[] = [];
+    /**
+     * The workspace plasmid behind each fragment, by the label its primers
+     * carry. Kept here, where the fragment row is still in hand, so a fragment
+     * amplified from a derived copy of a plasmid (a spliced multi-exon feature,
+     * say) still points at the real one.
+     */
+    const templateIdByLabel: Record<string, string> = {};
     parts.forEach((draft, idx) => {
       const resolved = resolveGibsonPartDraft(
         draft,
@@ -320,9 +337,13 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
         );
       } else {
         valid.push(resolved);
+        if (draft.sourceType === "construct" && resolved.label) {
+          const source = dnaConstructs.find((c) => c.id === draft.constructId);
+          if (source) templateIdByLabel[resolved.label] = source.id;
+        }
       }
     });
-    return { valid, errors };
+    return { valid, errors, templateIdByLabel };
   }, [parts, dnaConstructs, selectionsByConstructId]);
 
   const handleSelectMethod = (nextMethod: SeamlessHomologyMethod) => {
@@ -431,8 +452,59 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
 
   const handleAssemble = () => {
     if (!simulation.result) return;
+    if (attachPrimers) {
+      attachPrimersToParentTemplates(simulation.result);
+    }
     onConstructCreated(simulation.result.construct, simulation.result.primers);
     onClose();
+  };
+
+  /** Files each fragment's primers on the plasmid that fragment is amplified from. */
+  const attachPrimersToParentTemplates = (result: CloningResult) => {
+    const methodLabel = SEAMLESS_METHODS.find((m) => m.id === method)?.label ?? "Gibson";
+    const plan = planPrimerTemplateAttachments(
+      constructs,
+      result.primers,
+      result.primerSpecificity,
+      {
+        sourceLabel: `${result.construct.name} ${methodLabel} assembly`,
+        templateIdByPartLabel: resolvedParts.templateIdByLabel,
+      },
+    );
+
+    for (const entry of plan.plans) {
+      if (entry.added.length === 0) continue;
+      updateConstruct(
+        entry.updated,
+        `Attach ${entry.added.length} primer${entry.added.length === 1 ? "" : "s"} to ${
+          entry.templateName
+        }`,
+      );
+    }
+
+    const summary = describeAttachmentPlan(plan);
+    const unfiled = describeUnresolvedFragments(plan);
+    if (summary) {
+      addToast({
+        kind: unfiled ? "warning" : "success",
+        title: "Primers attached to templates",
+        description: unfiled ? `${summary} · not filed — ${unfiled}` : summary,
+      });
+    } else if (unfiled) {
+      addToast({
+        kind: "warning",
+        title: "No primers attached to templates",
+        description: unfiled,
+      });
+    } else if (plan.skippedCount > 0) {
+      addToast({
+        kind: "info",
+        title: "Primers already on their templates",
+        description: `${plan.skippedCount} primer${
+          plan.skippedCount === 1 ? " was" : "s were"
+        } already filed at the same binding site`,
+      });
+    }
   };
 
   return (
@@ -1180,18 +1252,55 @@ export const GibsonWizard: React.FC<WizardPanelProps> = ({
                       );
                     })()}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowProtocol((prev) => !prev)}
-                  className={`inline-flex items-center gap-1 text-xs font-medium cursor-pointer ${
-                    t.isDark
-                      ? "text-indigo-300 hover:text-indigo-200"
-                      : "text-indigo-700 hover:text-indigo-800"
-                  }`}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  {showProtocol ? "Hide Bench Protocol" : "Preview Bench Protocol"}
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={attachPrimers}
+                    onClick={() => setAttachPrimers(!attachPrimers)}
+                    title="Also save these primers on the parent plasmids they amplify, with their annealing positions, when you assemble. Off-target sites are noted, never a reason to skip."
+                    className={`inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer ${
+                      attachPrimers
+                        ? t.isDark
+                          ? "text-teal-300 hover:text-teal-200"
+                          : "text-teal-700 hover:text-teal-800"
+                        : t.isDark
+                          ? "text-slate-400 hover:text-slate-300"
+                          : "text-slate-500 hover:text-slate-700"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={`relative inline-flex h-3.5 w-6 shrink-0 items-center rounded-full transition-colors ${
+                        attachPrimers
+                          ? "bg-teal-500"
+                          : t.isDark
+                            ? "bg-slate-600"
+                            : "bg-slate-300"
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white shadow transition-transform ${
+                          attachPrimers ? "translate-x-3" : "translate-x-0.5"
+                        }`}
+                      />
+                    </span>
+                    <Link2 className="w-3.5 h-3.5" />
+                    Attach primers to templates
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowProtocol((prev) => !prev)}
+                    className={`inline-flex items-center gap-1 text-xs font-medium cursor-pointer ${
+                      t.isDark
+                        ? "text-indigo-300 hover:text-indigo-200"
+                        : "text-indigo-700 hover:text-indigo-800"
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    {showProtocol ? "Hide Bench Protocol" : "Preview Bench Protocol"}
+                  </button>
+                </div>
               </div>
               <PrimerTable
                 primers={simulation.result.primers}

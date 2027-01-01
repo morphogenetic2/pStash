@@ -850,6 +850,7 @@ interface PersistedPrefsSnapshot {
   sequenceAdaptiveRowHeight?: boolean;
   sequenceBaseColorScheme?: SequenceBaseColorScheme;
   defaultPolymerase?: PolymeraseId;
+  attachPrimersToTemplates?: boolean;
   primerHybridization?: Partial<PrimerHybridizationParams>;
   viewMode?: ViewMode;
   mapMode?: MapMode;
@@ -1138,6 +1139,7 @@ function writePrefsNow(state: WorkbenchState): void {
       sequenceAdaptiveRowHeight: state.sequenceAdaptiveRowHeight,
       sequenceBaseColorScheme: state.sequenceBaseColorScheme,
       defaultPolymerase: state.defaultPolymerase,
+      attachPrimersToTemplates: state.attachPrimersToTemplates,
       primerHybridization: state.primerHybridization,
       viewMode: state.viewMode,
       mapMode: state.mapMode,
@@ -1538,6 +1540,8 @@ export interface WorkbenchState {
   publicationMode: boolean;
   lastSyncPulseAt: number;
   defaultPolymerase: PolymeraseId;
+  /** Cloning wizards file their designed primers on the parent templates too. */
+  attachPrimersToTemplates: boolean;
   primerHybridization: PrimerHybridizationParams;
   inspectorFocus:
     | { kind: "feature"; id: string; mode: "view" | "edit"; seq: number }
@@ -1663,6 +1667,7 @@ export interface WorkbenchState {
   setConstructBaseColorScheme: (constructId: string, scheme: SequenceBaseColorScheme) => void;
   togglePublicationMode: () => void;
   setDefaultPolymerase: (pol: PolymeraseId) => void;
+  setAttachPrimersToTemplates: (attach: boolean) => void;
   setPrimerHybridization: (next: PrimerHybridizationParams) => void;
   focusInspectorObject: (
     req:
@@ -2018,6 +2023,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     persistedPrefs.defaultPolymerase === "q5"
       ? persistedPrefs.defaultPolymerase
       : "q5",
+  attachPrimersToTemplates: persistedPrefs.attachPrimersToTemplates === true,
   primerHybridization: sanitizePrimerHybridization(
     persistedPrefs.primerHybridization,
   ),
@@ -2586,6 +2592,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setDefaultPolymerase: (defaultPolymerase) => {
     set({ defaultPolymerase });
+    writePrefsNow(get());
+  },
+
+  setAttachPrimersToTemplates: (attachPrimersToTemplates) => {
+    set({ attachPrimersToTemplates });
     writePrefsNow(get());
   },
 

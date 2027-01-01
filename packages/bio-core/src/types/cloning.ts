@@ -70,6 +70,11 @@ export interface PrimerTemplateSpecificity {
   partLabel: string;
   /** Original parent template construct name. */
   templateName: string;
+  /**
+   * `Construct.id` of the original parent template. Empty for synthetic parts
+   * (pasted sequences) that have no parent construct in the workspace.
+   */
+  templateConstructId: string;
   /** Total productive 3'-anchored binding sites on the original parent template (1 = unique). */
   totalBindingSites: number;
   /** Intended binding site start on the parent template (0-indexed). */
