@@ -88,6 +88,12 @@ export interface Feature {
   translationTable?: number;
   /** Optional display label override (e.g. GenBank `/label`). */
   label?: string;
+  /**
+   * `false` hides the amino-acid translation the sequence view would otherwise draw
+   * for this feature (CDS, gene, reporter, resistance, or one with a translation
+   * table or `/translation`). Unset means the default. Only `.pstash.json` keeps it.
+   */
+  showTranslation?: boolean;
 }
 
 export interface Primer {

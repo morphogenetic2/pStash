@@ -14,6 +14,7 @@ export function useSequenceClicks(input: SequenceInput) {
     featureHitsRef,
     enzymeHitsRef,
     primerHitsRef,
+    codonHitsRef,
     scrollbarThumbRef,
   } = refs;
 
@@ -34,11 +35,12 @@ export function useSequenceClicks(input: SequenceInput) {
       const bp = pointToBp(x, y);
       const enz = hitTestRects(x, y, enzymeHitsRef.current, 1);
       const feat = hitTestRects(x, y, featureHitsRef.current, 1);
+      const codon = feat ? null : hitTestRects(x, y, codonHitsRef.current, 1);
       const pr = hitTestRects(x, y, primerHitsRef.current, 2);
       propsRef.current.onContextMenuCanvas(e, {
         bp,
         site: enz?.data,
-        feature: feat?.data,
+        feature: feat?.data ?? codon?.data.feature,
         primer: pr?.data.primer,
       });
     },

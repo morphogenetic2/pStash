@@ -216,6 +216,7 @@ function validateFeature(
     ...(typeof rawFeat.label === "string" && rawFeat.label.trim()
       ? { label: rawFeat.label.trim() }
       : {}),
+    ...(rawFeat.showTranslation === false ? { showTranslation: false } : {}),
   };
 }
 

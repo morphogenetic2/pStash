@@ -44,6 +44,8 @@ export interface CodonHitData {
   endBp: number;
   phase: number;
   laneIndex: number;
+  /** Feature whose translation drew this codon (CDS-aligned mode only). */
+  feature?: Feature;
 }
 
 export interface HoverInfo {

@@ -1638,6 +1638,7 @@ export interface WorkbenchState {
   setSelection: (selection: BaseSelection | null) => void;
   addManualTranslation: (constructId: string, feature: Feature) => void;
   clearManualTranslations: (constructId: string) => void;
+  removeManualTranslation: (constructId: string, featureId: string) => void;
   setDirectEditMode: (enabled: boolean) => void;
   setCursorBp: (bp: number | null) => void;
   selectRange: (start: number, end: number, wrapsOrigin?: boolean, scroll?: boolean) => void;
@@ -2368,6 +2369,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         manualTranslationsByConstruct: {
           ...state.manualTranslationsByConstruct,
           [constructId]: [],
+        },
+        undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
+        redoStack: [],
+      };
+    });
+    schedulePersistDocs(get, set);
+  },
+
+  removeManualTranslation: (constructId, featureId) => {
+    set((state) => {
+      const prevList = state.manualTranslationsByConstruct[constructId] ?? [];
+      const removed = prevList.find((f) => f.id === featureId);
+      if (!removed) return state;
+      const prevSnapshot = cloneFeatureList(prevList);
+      const undoEntry: UndoEntry = {
+        constructId,
+        previousManualTranslations: prevSnapshot,
+        summary: `Remove translation ${removed.name}`,
+        approxBytes: Math.max(512, JSON.stringify(prevSnapshot).length * 2),
+      };
+      return {
+        manualTranslationsByConstruct: {
+          ...state.manualTranslationsByConstruct,
+          [constructId]: prevList.filter((f) => f.id !== featureId),
         },
         undoStack: trimHistoryToBudget([...state.undoStack, undoEntry]),
         redoStack: [],

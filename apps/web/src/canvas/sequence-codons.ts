@@ -33,11 +33,39 @@ export interface CdsRowCodon {
   reverse: boolean;
   basesInRow: number;
   isCrossOrigin: boolean;
+  /** The feature (or manual selection translation) this codon is read from. */
+  feature: Feature;
+}
+
+/**
+ * Whether the sequence view translates this feature unless told not to:
+ * coding types, or any feature carrying a translation table or `/translation`.
+ */
+export function isTranslatableFeature(f: Feature): boolean {
+  const hasTranslationQualifier = Boolean(
+    f.qualifiers &&
+      Array.isArray(f.qualifiers.translation) &&
+      f.qualifiers.translation.length > 0,
+  );
+  return (
+    f.type === "CDS" ||
+    f.type === "gene" ||
+    f.type === "reporter" ||
+    f.type === "resistance" ||
+    f.translationTable !== undefined ||
+    hasTranslationQualifier
+  );
+}
+
+/** Whether the sequence view currently draws this feature's translation. */
+export function isFeatureTranslationShown(f: Feature): boolean {
+  return isTranslatableFeature(f) && f.showTranslation !== false;
 }
 
 /**
  * Builds linear CDS intervals (with explicit `tailBases` and `headBases` for
  * circular origin-wrapping features) for CDS-aligned translation tracks.
+ * Features whose translation was hidden (`showTranslation: false`) are skipped.
  */
 export function buildCdsIntervals(
   features: readonly Feature[],
@@ -46,19 +74,7 @@ export function buildCdsIntervals(
 ): CdsInterval[] {
   const list: CdsInterval[] = [];
   for (const f of features) {
-    const hasTranslationQualifier = Boolean(
-      f.qualifiers &&
-        Array.isArray(f.qualifiers.translation) &&
-        f.qualifiers.translation.length > 0,
-    );
-    const isTranslatedFeature =
-      f.type === "CDS" ||
-      f.type === "gene" ||
-      f.type === "reporter" ||
-      f.type === "resistance" ||
-      f.translationTable !== undefined ||
-      hasTranslationQualifier;
-    if (!isTranslatedFeature) continue;
+    if (!isFeatureTranslationShown(f)) continue;
     const strand: 1 | -1 = f.strand === -1 ? -1 : 1;
     const spans = getLinearFeatureSpans(f, seqLength);
     const wrapsOrigin =
@@ -132,6 +148,7 @@ export function computeCdsRowCodons(
   // Higher-index intervals (including user manual translations appended after construct features)
   // take precedence on overlapping base positions so Sense/Antisense letters never stack on top of each other.
   const occupiedBps = new Set<number>();
+  let currentFeature: Feature | null = null;
 
   const pushCodon = (
     startBp: number,
@@ -140,7 +157,7 @@ export function computeCdsRowCodons(
     reverse: boolean,
     isCrossOrigin: boolean,
   ) => {
-    if (codonStr.length !== 3) return;
+    if (codonStr.length !== 3 || !currentFeature) return;
     const basesInRow = countCodonBasesInRow(startBp, rowStartBp, rowEndBp);
     if (basesInRow <= 0) return;
     for (let k = 0; k < 3; k++) {
@@ -163,11 +180,13 @@ export function computeCdsRowCodons(
       reverse,
       basesInRow,
       isCrossOrigin,
+      feature: currentFeature,
     });
   };
 
   for (let ci = cdsIntervals.length - 1; ci >= 0; ci--) {
     const cds = cdsIntervals[ci];
+    currentFeature = cds.feature;
     if (cds.end <= rowStartBp || cds.start >= rowEndBp) continue;
     const overlapStart = Math.max(cds.start, rowStartBp);
     const overlapEnd = Math.min(cds.end, rowEndBp);

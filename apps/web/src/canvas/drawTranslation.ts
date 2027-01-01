@@ -1,6 +1,7 @@
 import { traceRoundedRect } from "./theme";
 import { reverseComplement, translateCodon } from "./geometry";
 import { computeCdsRowCodons } from "./sequence-codons";
+import type { Feature } from "@pstash/bio-core";
 import type { SequenceFrame, SequenceRow } from "./sequence-render-types";
 
 export function drawTranslation(frame: SequenceFrame, layout: SequenceRow) {
@@ -21,7 +22,8 @@ export function drawTranslation(frame: SequenceFrame, layout: SequenceRow) {
       laneIndex: number,
       codonIndex: number,
       reverse: boolean,
-      precomputedAa?: ReturnType<typeof translateCodon>
+      precomputedAa?: ReturnType<typeof translateCodon>,
+      feature?: Feature
     ) => {
       const rawC0 = startBp - rowStartBp;
       const rawC2 = rawC0 + 2;
@@ -69,6 +71,7 @@ export function drawTranslation(frame: SequenceFrame, layout: SequenceRow) {
             endBp: codonEnd,
             phase: ((codonStart % 3) + 3) % 3,
             laneIndex,
+            ...(feature ? { feature } : {}),
           },
         });
       }
@@ -93,7 +96,7 @@ export function drawTranslation(frame: SequenceFrame, layout: SequenceRow) {
         rowEndBp,
       );
       for (const c of rowCodons) {
-        drawCodonBox(c.startBp, c.codonStr, 0, c.codonIndex, c.reverse, c.aminoAcid);
+        drawCodonBox(c.startBp, c.codonStr, 0, c.codonIndex, c.reverse, c.aminoAcid, c.feature);
       }
     } else {
       const frames =

@@ -24,6 +24,7 @@ export function useSequenceGestures(input: SequenceInput) {
     featureHitsRef,
     enzymeHitsRef,
     primerHitsRef,
+    codonHitsRef,
   } = refs;
   const wheelClassifierRef = useRef(createWheelGestureClassifier());
 
@@ -103,11 +104,12 @@ export function useSequenceGestures(input: SequenceInput) {
         const bp = pointToBp(lx, ly);
         const enz = hitTestRects(lx, ly, enzymeHitsRef.current, 1);
         const feat = hitTestRects(lx, ly, featureHitsRef.current, 1);
+        const codon = feat ? null : hitTestRects(lx, ly, codonHitsRef.current, 1);
         const pr = hitTestRects(lx, ly, primerHitsRef.current, 2);
         cb(synthetic, {
           bp,
           site: enz?.data,
-          feature: feat?.data,
+          feature: feat?.data ?? codon?.data.feature,
           primer: pr?.data.primer,
         });
       },

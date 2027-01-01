@@ -25,6 +25,7 @@ export interface SequenceClipboardFeature {
   notes?: string;
   qualifiers?: Record<string, string[]>;
   translationTable?: number;
+  showTranslation?: boolean;
   label?: string;
 }
 
@@ -214,6 +215,7 @@ export function extractSliceWithFeatures(
       ...(feat.qualifiers !== undefined ? { qualifiers: cloneQualifiers(feat.qualifiers) } : {}),
       ...(feat.translationTable !== undefined ? { translationTable: feat.translationTable } : {}),
       ...(feat.label !== undefined ? { label: feat.label } : {}),
+      ...(feat.showTranslation === false ? { showTranslation: false } : {}),
     });
   }
 
@@ -275,6 +277,7 @@ export function remapClipboardFeaturesForInsert(
       ...(feat.qualifiers !== undefined ? { qualifiers: cloneQualifiers(feat.qualifiers) } : {}),
       ...(feat.translationTable !== undefined ? { translationTable: feat.translationTable } : {}),
       ...(feat.label !== undefined ? { label: feat.label } : {}),
+      ...(feat.showTranslation === false ? { showTranslation: false } : {}),
     });
   });
 

@@ -12,6 +12,7 @@ import {
   Dna,
   Download,
   Eye,
+  EyeOff,
   FileUp,
   Filter,
   FlaskConical,
@@ -79,6 +80,12 @@ import {
   buildPrimerFromSelection,
   resolvePrimerForRemoval,
 } from "../../lib/quick-primer";
+import {
+  type TranslationTarget,
+  findHitTranslationTarget,
+  findSelectionTranslationTargets,
+  setFeatureTranslationShown,
+} from "../../lib/translation-visibility";
 
 export interface SplitWorkbenchProps {
   construct: Construct | null;
@@ -134,6 +141,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
   const clearManualTranslations = useWorkbenchStore(
     (s) => s.clearManualTranslations,
   );
+  const removeManualTranslation = useWorkbenchStore(
+    (s) => s.removeManualTranslation,
+  );
+  const updateConstruct = useWorkbenchStore((s) => s.updateConstruct);
   const addPrimerToActive = useWorkbenchStore((s) => s.addPrimerToActive);
   const removePrimerFromActive = useWorkbenchStore((s) => s.removePrimerFromActive);
   const setDirectEditMode = useWorkbenchStore((s) => s.setDirectEditMode);
@@ -222,6 +233,8 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     hit: CircularCanvasHit | null;
     bp?: number;
     primer?: Primer;
+    /** Feature (bar or its translation row) under the pointer in the sequence view. */
+    feature?: Feature;
     source: "map" | "sequence";
   } | null>(null);
   const [selectedPrimerId, setSelectedPrimerId] = useState<string | null>(null);
@@ -1031,6 +1044,62 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
 
     const activeManualTranslations =
       manualTranslationsByConstruct[construct.id] ?? [];
+
+    // Translations the menu can remove or bring back: the one under the pointer
+    // (feature bar or its amino-acid row), then features overlapping the selection.
+    const hitFeature =
+      canvasMenu.feature ??
+      (canvasMenu.hit?.kind === "feature" ? canvasMenu.hit.feature : null);
+    const hitTranslation = isProtein
+      ? null
+      : findHitTranslationTarget(construct, activeManualTranslations, hitFeature);
+    const selectionTranslations = isProtein
+      ? []
+      : findSelectionTranslationTargets(
+          construct,
+          activeRange,
+          hitTranslation?.feature.id,
+        );
+    const translationTargetItem = (
+      target: TranslationTarget,
+      idPrefix: string,
+      nameStyle: "paren" | "colon",
+    ): ContextMenuItem => {
+      const { id, name } = target.feature;
+      const named = (verb: string) =>
+        nameStyle === "paren" ? `${verb} Translation (${name})` : `${verb} Translation: ${name}`;
+      if (target.kind === "manual") {
+        // Manual translations are all called "Selection (Sense +)": name them by strand and range.
+        const segs = target.feature.segments;
+        const strandLabel = target.feature.strand === -1 ? "Antisense −" : "Sense +";
+        const range =
+          segs.length > 0 ? ` ${segs[0].start + 1}..${segs[segs.length - 1].end}` : "";
+        const desc = `${strandLabel}${range}`;
+        return {
+          id: `${idPrefix}-remove-manual-${id}`,
+          label:
+            nameStyle === "paren" ? `Remove Translation (${desc})` : `Remove Translation: ${desc}`,
+          icon: <Trash2 className="w-3.5 h-3.5" />,
+          danger: true,
+          onSelect: () => removeManualTranslation(construct.id, id),
+        };
+      }
+      const show = !target.shown;
+      return {
+        id: `${idPrefix}-${show ? "show" : "hide"}-${id}`,
+        label: named(show ? "Show" : "Remove"),
+        icon: show ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />,
+        onSelect: () => {
+          const next = setFeatureTranslationShown(construct, id, show);
+          if (!next) return;
+          updateConstruct(next, `${show ? "Show" : "Hide"} translation of ${name}`);
+          if (show && sequenceTracks.translation === "none") {
+            updateSequenceTracks({ translation: "cds" });
+          }
+        },
+      };
+    };
+
     if (!isProtein && (selectedSeq || activeManualTranslations.length > 0)) {
       const translateChildren: ContextMenuItem[] = [
         {
@@ -1060,12 +1129,21 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
           },
         });
       }
+      selectionTranslations.forEach((target, i) => {
+        translateChildren.push({
+          ...translationTargetItem(target, "sel-translation", "colon"),
+          separatorBefore: i === 0,
+        });
+      });
       items.push({
         id: "translate-selection-menu",
         label: "Translate selection",
         icon: <Sparkles className="w-3.5 h-3.5" />,
         children: translateChildren,
       });
+    }
+    if (hitTranslation) {
+      items.push(translationTargetItem(hitTranslation, "hit-translation", "paren"));
     }
 
     if (directEditMode && !isProtein) {
@@ -1178,6 +1256,10 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
     handleTranslateSelection,
     manualTranslationsByConstruct,
     clearManualTranslations,
+    removeManualTranslation,
+    updateConstruct,
+    sequenceTracks.translation,
+    updateSequenceTracks,
     removePrimerFromActive,
     selectedPrimerId,
     addToast,
@@ -2155,6 +2237,7 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
                   hit: null,
                   bp: hit?.bp,
                   primer: hit?.primer,
+                  feature: hit?.feature,
                   source: "sequence",
                 });
               }}
