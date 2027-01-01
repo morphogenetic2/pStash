@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { saveDataUrlFile } from "../../lib/file-export";
 import {
+  ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   BookOpen,
   Camera,
   ChevronDown,
@@ -1105,14 +1107,14 @@ export const SplitWorkbench: React.FC<SplitWorkbenchProps> = ({
         {
           id: "translate-sel-sense",
           label: "Sense",
-          icon: <Sparkles className="w-3.5 h-3.5" />,
+          icon: <ArrowRight className="w-3.5 h-3.5" />,
           disabled: !selectedSeq,
           onSelect: () => handleTranslateSelection(1),
         },
         {
           id: "translate-sel-antisense",
           label: "Antisense",
-          icon: <ArrowLeftRight className="w-3.5 h-3.5" />,
+          icon: <ArrowLeft className="w-3.5 h-3.5" />,
           disabled: !selectedSeq,
           onSelect: () => handleTranslateSelection(-1),
         },
