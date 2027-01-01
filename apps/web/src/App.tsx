@@ -112,6 +112,7 @@ function decodeBase64ToBytes(base64: string): Uint8Array {
 }
 
 export function App() {
+  const [diagnosticsSlot, setDiagnosticsSlot] = useState<HTMLSpanElement | null>(null);
   const offline = useStrictOffline();
   const offlineHydratedRef = useRef(false);
   const lastSyncedOfflineRef = useRef<boolean | null>(null);
@@ -643,14 +644,17 @@ export function App() {
         if (!listen || cancelled) return;
 
         unlistenOpen = await listen<string[]>("pstash://open-files", (evt) => {
+          if (cancelled) return;
           if (Array.isArray(evt.payload)) {
             void importNativePaths(evt.payload);
           }
         });
+        if (cancelled) return unlistenOpen();
 
         unlistenDeepLink = await listen<string[] | string>(
           "pstash://deep-link",
           (evt) => {
+          if (cancelled) return;
             if (Array.isArray(evt.payload)) {
               dispatchDeepLinks(evt.payload);
             } else if (typeof evt.payload === "string") {
@@ -658,8 +662,10 @@ export function App() {
             }
           },
         );
+        if (cancelled) return unlistenDeepLink();
 
         unlistenMenu = await listen<string>("pstash://menu", (evt) => {
+          if (cancelled) return;
           const id = evt.payload;
           const store = useWorkbenchStore.getState();
           switch (id) {
@@ -706,6 +712,7 @@ export function App() {
               break;
           }
         });
+        if (cancelled) return unlistenMenu();
       } catch {
         // ignore if event API unavailable
       }
@@ -1588,10 +1595,10 @@ export function App() {
       )}
 
       {/* Top Unified macOS Overlay TitleBar */}
-      <TitleBar />
+      <TitleBar diagnosticsRef={setDiagnosticsSlot} />
 
       {/* Always-on Biological Linter, Agent Callouts & Pending Bio-Diffs Bar */}
-      <BioDiagnosticsBar />
+      <BioDiagnosticsBar slot={diagnosticsSlot} />
 
       {/* Main 3-Pane IDE Workbench */}
       <div className="relative flex-1 min-h-0 flex overflow-hidden">

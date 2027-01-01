@@ -1,78 +1,46 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React from "react";
 import {
   BookOpen,
-  Camera,
-  Check,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   CircleDot,
   Columns2,
   Command,
-  Copy,
   Database,
-  Download,
-  ExternalLink,
   FileSpreadsheet,
   FolderOpen,
   GitMerge,
-  HelpCircle,
-  Keyboard,
-  Link2,
   Moon,
   PanelLeft,
   PanelRight,
-  Pencil,
-  Plus,
   Radio,
   Redo2,
-  RefreshCw,
   RotateCcw,
   Save,
-  Send,
   Settings,
-  Share2,
-  ShieldCheck,
   Sparkles,
   Sun,
   Terminal,
   Undo2,
-  X,
 } from "lucide-react";
-import { type Construct } from "@pstash/bio-core";
+import { type MapMode, type ViewMode, useWorkbenchStore } from "../../store/workbench-store";
 import {
-  type MapMode,
-  type ViewMode,
-  useWorkbenchStore,
-} from "../../store/workbench-store";
-import {
-  ContextMenu,
-  type ContextMenuItem,
-  VerificationStatusIcon,
   formatShortcut,
   isMacPlatform,
   isOsiMobileHost,
   isTauriEnvironment,
 } from "../common";
 import { useStrictOffline } from "../../lib/offline";
-import { dispatchStudioHandoff } from "../../lib/osi-handoff";
-import { formatPlatformLabel, openReleaseDownload } from "../../lib/update-checker";
 import { OsiMobileTitleBar } from "./OsiMobileTitleBar";
 import { SaveToFolderModal } from "../vault/SaveToFolderModal";
-import { setConstructDragData } from "../../lib/internal-dnd";
-import {
-  EXPORT_ITEMS,
-  LinearDnaIcon,
-  STUDIO_MENU_ITEMS,
-  copyConstructDeepLink,
-  copyConstructEmbedLink,
-} from "./title-bar-shared";
+import { LinearDnaIcon } from "./title-bar-shared";
+import { ConstructTabStrip } from "./ConstructTabStrip";
+import { ConstructExportMenu } from "./ConstructExportMenu";
+import { StudiosMenu } from "./StudiosMenu";
+import { UpdatesMenu } from "./UpdatesMenu";
+import { HelpMenu } from "./HelpMenu";
 
-export const TitleBar: React.FC = () => {
+export const TitleBar: React.FC<{ diagnosticsRef?: React.Ref<HTMLSpanElement> }> = ({ diagnosticsRef }) => {
   const constructs = useWorkbenchStore((s) => s.constructs);
-  const openTabIds = useWorkbenchStore((s) => s.openTabIds);
   const activeConstructId = useWorkbenchStore((s) => s.activeConstructId);
-  const dirtyConstructIds = useWorkbenchStore((s) => s.dirtyConstructIds);
   const diskUnsavedIds = useWorkbenchStore((s) => s.diskUnsavedIds);
   const diskSourcesByConstructId = useWorkbenchStore(
     (s) => s.diskSourcesByConstructId,
@@ -84,7 +52,6 @@ export const TitleBar: React.FC = () => {
   const revertConstructFromDisk = useWorkbenchStore(
     (s) => s.revertConstructFromDisk,
   );
-  const persistenceStatus = useWorkbenchStore((s) => s.persistenceStatus);
   const viewMode = useWorkbenchStore((s) => s.viewMode);
   const mapMode = useWorkbenchStore((s) => s.mapMode);
   const theme = useWorkbenchStore((s) => s.theme);
@@ -95,13 +62,6 @@ export const TitleBar: React.FC = () => {
   const undoStack = useWorkbenchStore((s) => s.undoStack);
   const redoStack = useWorkbenchStore((s) => s.redoStack);
 
-  const selectConstruct = useWorkbenchStore((s) => s.selectConstruct);
-  const closeTab = useWorkbenchStore((s) => s.closeTab);
-  const renameConstruct = useWorkbenchStore((s) => s.renameConstruct);
-  const duplicateConstruct = useWorkbenchStore((s) => s.duplicateConstruct);
-  const toggleTopology = useWorkbenchStore((s) => s.toggleTopology);
-  const exportConstruct = useWorkbenchStore((s) => s.exportConstruct);
-  const setNewConstructOpen = useWorkbenchStore((s) => s.setNewConstructOpen);
   const setViewMode = useWorkbenchStore((s) => s.setViewMode);
   const setMapMode = useWorkbenchStore((s) => s.setMapMode);
   const toggleTheme = useWorkbenchStore((s) => s.toggleTheme);
@@ -115,161 +75,16 @@ export const TitleBar: React.FC = () => {
   const setAiSidebarOpen = useWorkbenchStore((s) => s.setAiSidebarOpen);
   const bioProposalsCount = useWorkbenchStore((s) => s.bioProposals.length);
   const setOrderPlannerOpen = useWorkbenchStore((s) => s.setOrderPlannerOpen);
-  const setQuickStartOpen = useWorkbenchStore((s) => s.setQuickStartOpen);
-  const setShortcutsOpen = useWorkbenchStore((s) => s.setShortcutsOpen);
-  const setScientificValidationOpen = useWorkbenchStore(
-    (s) => s.setScientificValidationOpen,
-  );
-  const openGuide = useWorkbenchStore((s) => s.openGuide);
   const openWizard = useWorkbenchStore((s) => s.openWizard);
   const undo = useWorkbenchStore((s) => s.undo);
   const redo = useWorkbenchStore((s) => s.redo);
   const offline = useStrictOffline();
-  const updateInfo = useWorkbenchStore((s) => s.updateInfo);
-  const updateSkippedVersion = useWorkbenchStore((s) => s.updateSkippedVersion);
-  const updateChecking = useWorkbenchStore((s) => s.updateChecking);
-  const checkForUpdates = useWorkbenchStore((s) => s.checkForUpdates);
-  const skipUpdateVersion = useWorkbenchStore((s) => s.skipUpdateVersion);
-
-  const [exportMenuOpen, setExportMenuOpen] = useState(false);
-  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
-  const [studiosMenuOpen, setStudiosMenuOpen] = useState(false);
-  const [updateMenuOpen, setUpdateMenuOpen] = useState(false);
-  const [allTabsMenuOpen, setAllTabsMenuOpen] = useState(false);
   const saveToFolderConstructId = useWorkbenchStore((s) => s.saveToFolderConstructId);
   const openSaveToFolderModal = useWorkbenchStore((s) => s.openSaveToFolderModal);
   const closeSaveToFolderModal = useWorkbenchStore((s) => s.closeSaveToFolderModal);
-  const [tabScrollState, setTabScrollState] = useState({ left: false, right: false });
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameDraft, setRenameDraft] = useState("");
-  const [tabContextMenu, setTabContextMenu] = useState<{
-    x: number;
-    y: number;
-    construct: Construct;
-  } | null>(null);
-
-  const exportMenuRef = useRef<HTMLDivElement>(null);
-  const helpMenuRef = useRef<HTMLDivElement>(null);
-  const studiosMenuRef = useRef<HTMLDivElement>(null);
-  const updateMenuRef = useRef<HTMLDivElement>(null);
-  const allTabsMenuRef = useRef<HTMLDivElement>(null);
-  const tabListRef = useRef<HTMLDivElement>(null);
-  const tabButtonRefs = useRef<Array<HTMLButtonElement | null>>([]);
-
-  useEffect(() => {
-    if (
-      !exportMenuOpen &&
-      !helpMenuOpen &&
-      !studiosMenuOpen &&
-      !updateMenuOpen &&
-      !allTabsMenuOpen
-    ) {
-      return;
-    }
-    const onPointerDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (exportMenuOpen && exportMenuRef.current && !exportMenuRef.current.contains(target)) {
-        setExportMenuOpen(false);
-      }
-      if (helpMenuOpen && helpMenuRef.current && !helpMenuRef.current.contains(target)) {
-        setHelpMenuOpen(false);
-      }
-      if (studiosMenuOpen && studiosMenuRef.current && !studiosMenuRef.current.contains(target)) {
-        setStudiosMenuOpen(false);
-      }
-      if (updateMenuOpen && updateMenuRef.current && !updateMenuRef.current.contains(target)) {
-        setUpdateMenuOpen(false);
-      }
-      if (allTabsMenuOpen && allTabsMenuRef.current && !allTabsMenuRef.current.contains(target)) {
-        setAllTabsMenuOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setExportMenuOpen(false);
-        setHelpMenuOpen(false);
-        setStudiosMenuOpen(false);
-        setUpdateMenuOpen(false);
-        setAllTabsMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [exportMenuOpen, helpMenuOpen, studiosMenuOpen, updateMenuOpen, allTabsMenuOpen]);
-
-  const syncTabScrollState = useCallback(() => {
-    const el = tabListRef.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setTabScrollState((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right },
-    );
-  }, []);
-
-  // Track tab strip overflow + translate vertical mouse-wheel scrolling into smooth horizontal scroll
-  useEffect(() => {
-    const el = tabListRef.current;
-    if (!el) return;
-    syncTabScrollState();
-
-    const onWheel = (e: WheelEvent) => {
-      if (el.scrollWidth <= el.clientWidth) return;
-      if (Math.abs(e.deltaY) >= Math.abs(e.deltaX) && e.deltaY !== 0) {
-        e.preventDefault();
-        el.scrollLeft += e.deltaY;
-        syncTabScrollState();
-      }
-    };
-
-    el.addEventListener("scroll", syncTabScrollState, { passive: true });
-    el.addEventListener("wheel", onWheel, { passive: false });
-
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== "undefined") {
-      ro = new ResizeObserver(syncTabScrollState);
-      ro.observe(el);
-    }
-    window.addEventListener("resize", syncTabScrollState);
-
-    return () => {
-      el.removeEventListener("scroll", syncTabScrollState);
-      el.removeEventListener("wheel", onWheel);
-      ro?.disconnect();
-      window.removeEventListener("resize", syncTabScrollState);
-    };
-  }, [syncTabScrollState, openTabIds.length, constructs.length]);
-
-  // Auto-scroll newly active tab into view when switching constructs or assembling a new plasmid
-  useEffect(() => {
-    if (!activeConstructId) return;
-    const idx = openTabIds.indexOf(activeConstructId);
-    if (idx < 0) return;
-    const btn = tabButtonRefs.current[idx];
-    if (btn && typeof btn.scrollIntoView === "function") {
-      btn.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
-    }
-    const id = window.setTimeout(syncTabScrollState, 180);
-    return () => window.clearTimeout(id);
-  }, [activeConstructId, openTabIds, syncTabScrollState]);
-
-  const scrollTabsBy = useCallback((direction: -1 | 1) => {
-    const el = tabListRef.current;
-    if (!el) return;
-    const step = Math.max(180, Math.round(el.clientWidth * 0.65));
-    el.scrollBy({ left: direction * step, behavior: "smooth" });
-  }, []);
-
   const isDark = theme === "dark";
   const osiMobile = isOsiMobileHost();
   const isMacTauri = isTauriEnvironment() && isMacPlatform() && !osiMobile;
-  const openTabs = openTabIds
-    .map((id) => constructs.find((c) => c.id === id))
-    .filter((c): c is NonNullable<typeof c> => Boolean(c));
   const activeConstruct =
     constructs.find((c) => c.id === activeConstructId) ?? null;
 
@@ -299,124 +114,14 @@ export const TitleBar: React.FC = () => {
     { id: "linear", label: "Linear", icon: <LinearDnaIcon className="w-3.5 h-3.5" /> },
   ];
 
-  const commitRename = () => {
-    if (renamingId && renameDraft.trim()) {
-      renameConstruct(renamingId, renameDraft.trim());
-    }
-    setRenamingId(null);
-    setRenameDraft("");
-  };
-
-  const handleStudioHandoff = async (targetApp: "figsmith" | "sigcurve") => {
-    if (!activeConstruct) return;
-    setExportMenuOpen(false);
-    const { activeEnzymes, addToast } = useWorkbenchStore.getState();
-    const label = targetApp === "figsmith" ? "FigSmith" : "SigCurve";
-    try {
-      const res = await dispatchStudioHandoff(
-        targetApp,
-        activeConstruct,
-        targetApp === "figsmith"
-          ? { mapMode: displayedMapMode, enzymes: activeEnzymes }
-          : undefined,
-      );
-      if (res.status === "sent") {
-        addToast({
-          kind: "success",
-          title: `Sent ${activeConstruct.name} to ${label}`,
-          description: res.filename,
-        });
-      } else if (res.status === "saved") {
-        addToast({
-          kind: "success",
-          title: `Saved ${label} handoff (${res.filename})`,
-          description: res.path ?? res.note,
-        });
-      } else if (res.status === "error") {
-        addToast({
-          kind: "error",
-          title: `Handoff to ${label} failed`,
-          description: res.error,
-        });
-      }
-    } catch (err) {
-      addToast({
-        kind: "error",
-        title: `Handoff to ${label} failed`,
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
-
-  const tabMenuItems: ContextMenuItem[] = tabContextMenu
-    ? [
-        {
-          id: "rename",
-          label: "Rename Construct",
-          icon: <Pencil className="w-3.5 h-3.5" />,
-          onSelect: () => {
-            setRenamingId(tabContextMenu.construct.id);
-            setRenameDraft(tabContextMenu.construct.name);
-          },
-        },
-        {
-          id: "duplicate",
-          label: "Duplicate Construct",
-          icon: <Copy className="w-3.5 h-3.5" />,
-          onSelect: () => duplicateConstruct(tabContextMenu.construct.id),
-        },
-        {
-          id: "topology",
-          label:
-            tabContextMenu.construct.topology === "circular"
-              ? "Convert to Linear"
-              : "Convert to Circular",
-          icon: <RefreshCw className="w-3.5 h-3.5" />,
-          disabled: tabContextMenu.construct.moleculeType === "protein",
-          onSelect: () => toggleTopology(tabContextMenu.construct.id),
-        },
-        {
-          id: "export-dna",
-          label: "Export SnapGene (.dna)",
-          icon: <Download className="w-3.5 h-3.5" />,
-          separatorBefore: true,
-          onSelect: () => exportConstruct(tabContextMenu.construct, "dna"),
-        },
-        {
-          id: "export-gb",
-          label: "Export GenBank (.gb)",
-          icon: <Download className="w-3.5 h-3.5" />,
-          onSelect: () => exportConstruct(tabContextMenu.construct, "gb"),
-        },
-        {
-          id: "export-svg",
-          label: "Export Vector Map (.svg)",
-          icon: <Download className="w-3.5 h-3.5" />,
-          onSelect: () => exportConstruct(tabContextMenu.construct, "svg"),
-        },
-        {
-          id: "export-pdf",
-          label: "Export Vector PDF Report (.pdf)",
-          icon: <Download className="w-3.5 h-3.5" />,
-          onSelect: () => exportConstruct(tabContextMenu.construct, "pdf"),
-        },
-        {
-          id: "close-tab",
-          label: "Close Tab",
-          icon: <X className="w-3.5 h-3.5" />,
-          separatorBefore: true,
-          onSelect: () => closeTab(tabContextMenu.construct.id),
-        },
-      ]
-    : [];
-
   // The hosted iOS/iPadOS chrome is touch-first and never has room for this toolbar
   if (osiMobile) return <OsiMobileTitleBar />;
 
   return (
     <header
       data-tauri-drag-region
-      className={`h-11 shrink-0 flex items-center gap-1.5 border-b px-2.5 select-none transition-colors ${
+      className="shrink-0 flex flex-col select-none">
+      <div data-tauri-drag-region className={`h-11 flex items-center gap-1.5 border-b px-2.5 select-none transition-colors ${
         isMacTauri ? "pl-[76px]" : "pl-2.5"
       } ${
         isDark
@@ -462,375 +167,7 @@ export const TitleBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Center-Left: Keyboard-Accessible Construct Tablist + Overflow Navigation + Non-Scrolling Native Drag Spacer (M5) */}
-      <div className="flex-1 min-w-0 h-full flex items-center gap-1">
-        <div className="min-w-0 max-w-full flex items-center gap-0.5 py-1">
-          {(tabScrollState.left || tabScrollState.right) && (
-            <button
-              type="button"
-              disabled={!tabScrollState.left}
-              onClick={() => scrollTabsBy(-1)}
-              aria-label="Scroll open tabs left"
-              title="Scroll tabs left (or use mouse wheel over tabs)"
-              className={`p-1 rounded-md shrink-0 transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-default ${
-                isDark
-                  ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
-                  : "text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
-              }`}
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          )}
-
-          <div className="relative min-w-0 flex-1 flex items-center">
-            {tabScrollState.left && (
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute left-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-r ${
-                  isDark ? "from-[#10131C] to-transparent" : "from-slate-50 to-transparent"
-                }`}
-              />
-            )}
-            <div
-              ref={tabListRef}
-              role="tablist"
-              aria-label="Open constructs"
-              className="flex items-center gap-1 min-w-0 overflow-x-auto no-scrollbar"
-            >
-          {openTabs.map((construct, tabIdx) => {
-            const isActive = construct.id === activeConstructId;
-            const isDirty = dirtyConstructIds.includes(construct.id) && persistenceStatus !== "saved";
-            const verifyStatus = construct.metadata.inventory?.sequenceVerified ?? "unverified";
-            const isRenaming = renamingId === construct.id;
-
-            return (
-              <div
-                key={construct.id}
-                draggable={!isRenaming}
-                onDragStart={(e) => {
-                  if (isRenaming) return;
-                  setConstructDragData(e.dataTransfer, construct.id, construct.name);
-                }}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1) {
-                    e.preventDefault();
-                    closeTab(construct.id);
-                  }
-                }}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setTabContextMenu({ x: e.clientX, y: e.clientY, construct });
-                }}
-                className={`group flex items-center gap-0.5 h-7 rounded-md text-xs font-medium shrink-0 max-w-[200px] border transition-all ${
-                  isActive
-                    ? isDark
-                      ? "bg-[#1A1E2B] border-white/[0.12] text-slate-100 shadow-sm"
-                      : "bg-white border-slate-300/90 text-slate-900 shadow-xs"
-                    : isDark
-                      ? "bg-transparent border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200"
-                      : "bg-transparent border-transparent text-slate-600 hover:bg-slate-200/60 hover:text-slate-900"
-                }`}
-              >
-                {isRenaming ? (
-                  <input
-                    type="text"
-                    autoFocus
-                    value={renameDraft}
-                    onChange={(e) => setRenameDraft(e.target.value)}
-                    onBlur={commitRename}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        commitRename();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        setRenamingId(null);
-                      }
-                    }}
-                    aria-label={`Rename ${construct.name}`}
-                    className={`min-h-6 py-0.5 px-2 mx-0.5 w-32 rounded border text-xs ${
-                      isDark
-                        ? "bg-[#0B0D12] border-cyan-400 text-slate-100"
-                        : "bg-white border-indigo-500 text-slate-900"
-                    }`}
-                  />
-                ) : (
-                  <button
-                    ref={(el) => {
-                      tabButtonRefs.current[tabIdx] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    tabIndex={isActive ? 0 : -1}
-                    onClick={() => selectConstruct(construct.id)}
-                    onDoubleClick={() => {
-                      setRenamingId(construct.id);
-                      setRenameDraft(construct.name);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowRight") {
-                        e.preventDefault();
-                        const nextIdx = (tabIdx + 1) % openTabs.length;
-                        const next = openTabs[nextIdx];
-                        if (next) {
-                          selectConstruct(next.id);
-                          tabButtonRefs.current[nextIdx]?.focus();
-                        }
-                      } else if (e.key === "ArrowLeft") {
-                        e.preventDefault();
-                        const prevIdx = (tabIdx - 1 + openTabs.length) % openTabs.length;
-                        const prev = openTabs[prevIdx];
-                        if (prev) {
-                          selectConstruct(prev.id);
-                          tabButtonRefs.current[prevIdx]?.focus();
-                        }
-                      } else if (e.key === "Home") {
-                        e.preventDefault();
-                        const first = openTabs[0];
-                        if (first) {
-                          selectConstruct(first.id);
-                          tabButtonRefs.current[0]?.focus();
-                        }
-                      } else if (e.key === "End") {
-                        e.preventDefault();
-                        const lastIdx = openTabs.length - 1;
-                        const last = openTabs[lastIdx];
-                        if (last) {
-                          selectConstruct(last.id);
-                          tabButtonRefs.current[lastIdx]?.focus();
-                        }
-                      } else if (e.key === "F2") {
-                        e.preventDefault();
-                        setRenamingId(construct.id);
-                        setRenameDraft(construct.name);
-                      }
-                    }}
-                    title={`${construct.name} · Drag to a folder to save · Double-click to rename · Right-click for actions`}
-                    className="flex items-center gap-1.5 h-full pl-2 pr-1 min-w-0 cursor-pointer"
-                  >
-                    {construct.topology === "circular" ? (
-                      <CircleDot
-                        className={`w-3 h-3 shrink-0 ${
-                          isActive
-                            ? isDark
-                              ? "text-cyan-400"
-                              : "text-cyan-700"
-                            : isDark
-                              ? "text-slate-400"
-                              : "text-slate-500"
-                        }`}
-                      />
-                    ) : (
-                      <LinearDnaIcon
-                        className={`w-3 h-3 shrink-0 ${
-                          isActive
-                            ? isDark
-                              ? "text-indigo-400"
-                              : "text-indigo-700"
-                            : isDark
-                              ? "text-slate-400"
-                              : "text-slate-500"
-                        }`}
-                      />
-                    )}
-                    <span className="truncate">{construct.name}</span>
-
-                    {verifyStatus !== "unverified" && (
-                      <VerificationStatusIcon
-                        status={verifyStatus}
-                        isDark={isDark}
-                        size="xs"
-                      />
-                    )}
-                    {diskUnsavedIds.includes(construct.id) ? (
-                      <span
-                        title="Unsaved changes on disk — press Ctrl+S to save"
-                        aria-label="Unsaved disk changes"
-                        className="w-2 h-2 rounded-full bg-amber-400 shrink-0"
-                      />
-                    ) : (
-                      isDirty && (
-                        <span
-                          title="Saving changes..."
-                          aria-label="Unsaved changes"
-                          className="text-[11px] font-bold text-indigo-400 shrink-0 leading-none"
-                        >
-                          *
-                        </span>
-                      )
-                    )}
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => closeTab(construct.id)}
-                  aria-label={`Close ${construct.name}`}
-                  title={`Close ${construct.name}`}
-                  className={`mr-1 p-0.5 rounded opacity-60 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer ${
-                    isDark ? "hover:bg-white/10" : "hover:bg-slate-200"
-                  }`}
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
-            </div>
-            {tabScrollState.right && (
-              <div
-                aria-hidden="true"
-                className={`pointer-events-none absolute right-0 top-0 bottom-0 w-4 z-10 bg-gradient-to-l ${
-                  isDark ? "from-[#10131C] to-transparent" : "from-slate-50 to-transparent"
-                }`}
-              />
-            )}
-          </div>
-
-          {(tabScrollState.left || tabScrollState.right) && (
-            <>
-              <button
-                type="button"
-                disabled={!tabScrollState.right}
-                onClick={() => scrollTabsBy(1)}
-                aria-label="Scroll open tabs right"
-                title="Scroll tabs right (or use mouse wheel over tabs)"
-                className={`p-1 rounded-md shrink-0 transition-colors cursor-pointer disabled:opacity-25 disabled:cursor-default ${
-                  isDark
-                    ? "text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
-                    : "text-slate-600 hover:bg-slate-200/80 hover:text-slate-900"
-                }`}
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-
-              <div ref={allTabsMenuRef} className="relative shrink-0">
-                <button
-                  type="button"
-                  aria-haspopup="menu"
-                  aria-expanded={allTabsMenuOpen}
-                  aria-label={`List all ${openTabs.length} open tabs`}
-                  title={`All open constructs (${openTabs.length})`}
-                  onClick={() => setAllTabsMenuOpen((v) => !v)}
-                  className={`h-6 px-1.5 rounded-md border text-[11px] font-mono inline-flex items-center gap-0.5 transition-colors cursor-pointer ${
-                    allTabsMenuOpen
-                      ? isDark
-                        ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
-                        : "bg-indigo-50 border-indigo-300 text-indigo-800"
-                      : isDark
-                        ? "bg-white/[0.04] border-white/[0.1] text-slate-300 hover:bg-white/[0.08]"
-                        : "bg-white border-slate-200 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  <span>{openTabs.length}</span>
-                  <ChevronDown className="w-3 h-3 opacity-80" />
-                </button>
-
-                {allTabsMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="All open constructs"
-                    className={`absolute right-0 mt-1.5 z-[90] min-w-[240px] max-w-[320px] max-h-80 overflow-y-auto rounded-xl border p-1 shadow-2xl backdrop-blur-xl cg-modal-in ${
-                      isDark
-                        ? "bg-[#161A26]/98 border-white/15 text-slate-100"
-                        : "bg-white/98 border-slate-200 text-slate-900"
-                    }`}
-                  >
-                    <div
-                      className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${
-                        isDark ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      Open Constructs ({openTabs.length})
-                    </div>
-                    {openTabs.map((tabConstruct) => {
-                      const active = tabConstruct.id === activeConstructId;
-                      return (
-                        <div
-                          key={tabConstruct.id}
-                          className={`group flex items-center gap-1 rounded-lg transition-colors ${
-                            active
-                              ? isDark
-                                ? "bg-indigo-500/20 text-indigo-100"
-                                : "bg-indigo-50 text-indigo-900"
-                              : isDark
-                                ? "text-slate-200 hover:bg-white/[0.06]"
-                                : "text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              selectConstruct(tabConstruct.id);
-                              setAllTabsMenuOpen(false);
-                            }}
-                            className="flex-1 min-w-0 px-2 py-1.5 text-xs font-medium flex items-center gap-2 text-left cursor-pointer"
-                          >
-                            <span className="w-3.5 h-3.5 shrink-0 flex items-center justify-center">
-                              {active ? (
-                                <Check className="w-3.5 h-3.5 text-indigo-400" />
-                              ) : tabConstruct.topology === "circular" ? (
-                                <CircleDot className="w-3 h-3 opacity-60" />
-                              ) : (
-                                <LinearDnaIcon className="w-3 h-3 opacity-60" />
-                              )}
-                            </span>
-                            <span className="truncate flex-1">{tabConstruct.name}</span>
-                            <span
-                              className={`text-[10px] font-mono shrink-0 ${
-                                isDark ? "text-slate-400" : "text-slate-500"
-                              }`}
-                            >
-                              {tabConstruct.sequence.length.toLocaleString()} bp
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              closeTab(tabConstruct.id);
-                            }}
-                            aria-label={`Close ${tabConstruct.name}`}
-                            title={`Close ${tabConstruct.name}`}
-                            className={`mr-1 p-1 rounded opacity-55 group-hover:opacity-100 transition-opacity cursor-pointer ${
-                              isDark ? "hover:bg-white/10" : "hover:bg-slate-200"
-                            }`}
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setNewConstructOpen(true)}
-            aria-label="New Construct"
-            title="New Construct (paste DNA/FASTA or import)"
-            className={`p-1 rounded-md shrink-0 transition-colors cursor-pointer ${
-              isDark
-                ? "text-slate-400 hover:bg-white/[0.06] hover:text-slate-200"
-                : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-            }`}
-          >
-            <Plus className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        {/* Dedicated non-scrolling native Tauri drag spacer filling remaining tab strip */}
-        <div data-tauri-drag-region className="flex-1 min-w-[28px] h-full" />
-      </div>
-
+      <div data-tauri-drag-region className="flex-1 h-full" />
       {/* Right Controls */}
       <div className="flex items-center gap-1 shrink-0" data-no-drag>
         {/* Explicit Save / Revert buttons for disk-backed constructs, or Save to Folder for new assemblies */}
@@ -1013,63 +350,7 @@ export const TitleBar: React.FC = () => {
           </div>
         )}
 
-        {/* Studios Dropdown: Public DBs, BLAST, MSA/Phylo, Synthesis/Calc, Cas13/Prime/ICE/NGS, 3D/Biologics, Assays, Campaign, Collab */}
-        <div ref={studiosMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setExportMenuOpen(false);
-              setHelpMenuOpen(false);
-              setStudiosMenuOpen((v) => !v);
-            }}
-            aria-haspopup="menu"
-            aria-expanded={studiosMenuOpen}
-            aria-label="Open Scientific Studios"
-            title="Public DBs, BLAST, MSA/Tree, Synthesis QC, Cas13/Prime/ICE, 3D AlphaFold, Assays & Campaigns"
-            className={`cg-press h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-              studiosMenuOpen
-                ? "bg-indigo-600 border-indigo-400/40 text-white"
-                : isDark
-                  ? "bg-[#0B0D12] border-white/[0.09] text-sky-300 hover:border-sky-400/40 hover:bg-sky-500/10"
-                  : "bg-white border-slate-300 text-sky-700 hover:bg-sky-50"
-            }`}
-          >
-            <Columns2 className="w-3.5 h-3.5" />
-            <span className="hidden xl:inline">Studios</span>
-            <ChevronDown className="w-3 h-3 opacity-70" />
-          </button>
-
-          {studiosMenuOpen && (
-            <div
-              role="menu"
-              aria-label="pStash Scientific Studios"
-              className={`absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl border p-1.5 shadow-2xl backdrop-blur-xl cg-modal-in space-y-0.5 ${
-                isDark
-                  ? "bg-[#161A26]/98 border-white/15 text-slate-100"
-                  : "bg-white border-slate-200 text-slate-900"
-              }`}
-            >
-              {STUDIO_MENU_ITEMS.map((item) => (
-                <button
-                  key={item.label}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setStudiosMenuOpen(false);
-                    item.onClick();
-                  }}
-                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
-                    isDark
-                      ? "text-slate-200 hover:bg-indigo-500/20 hover:text-white"
-                      : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <StudiosMenu isDark={isDark} />
 
         {/* LIMS / Registry / Inventory / Structured ELN CTA */}
         <button
@@ -1135,185 +416,12 @@ export const TitleBar: React.FC = () => {
           <span>Clone</span>
         </button>
 
-        {/* Top-Level Export Dropdown */}
         {activeConstruct && (
-          <div ref={exportMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setHelpMenuOpen(false);
-                setExportMenuOpen((v) => !v);
-              }}
-              aria-haspopup="menu"
-              aria-expanded={exportMenuOpen}
-              aria-label="Export active construct"
-              title={`Export ${activeConstruct.name}`}
-              className={`h-7 px-2 rounded-md border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                isDark
-                  ? "bg-[#0B0D12] border-white/[0.09] text-slate-200 hover:border-white/20 hover:bg-white/[0.06]"
-                  : "bg-white border-slate-300 text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Export</span>
-              <ChevronDown className="w-3 h-3 opacity-70" />
-            </button>
-
-            {exportMenuOpen && (
-              <div
-                role="menu"
-                aria-label="Export formats"
-                className={`absolute right-0 top-full mt-1.5 z-50 w-64 rounded-xl border p-1 shadow-2xl backdrop-blur-xl cg-modal-in ${
-                  isDark
-                    ? "bg-[#161A26]/98 border-white/15 text-slate-100"
-                    : "bg-white border-slate-200 text-slate-900"
-                }`}
-              >
-                <div
-                  className={`px-2.5 py-1 text-[11px] font-semibold truncate ${
-                    isDark ? "text-slate-400" : "text-slate-600"
-                  }`}
-                >
-                  Export {activeConstruct.name}
-                </div>
-                {EXPORT_ITEMS.map((item) => (
-                  <button
-                    key={item.format}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      exportConstruct(activeConstruct, item.format);
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                      isDark
-                        ? "text-slate-200 hover:bg-indigo-500/20 hover:text-white"
-                        : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                    }`}
-                  >
-                    <span>{item.label}</span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        isDark ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      {item.ext}
-                    </span>
-                  </button>
-                ))}
-                {activeConstruct.topology === "circular" && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      window.dispatchEvent(new CustomEvent("pstash:export-png"));
-                    }}
-                    className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                      isDark
-                        ? "text-slate-200 hover:bg-indigo-500/20 hover:text-white"
-                        : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                    }`}
-                  >
-                    <span className="flex items-center gap-1.5">
-                      <Camera className="w-3.5 h-3.5" />
-                      Retina Map Snapshot
-                    </span>
-                    <span
-                      className={`font-mono text-[11px] ${
-                        isDark ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      .png
-                    </span>
-                  </button>
-                )}
-                <div
-                  className={`my-1 border-t ${
-                    isDark ? "border-white/[0.08]" : "border-slate-200"
-                  }`}
-                />
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    copyConstructDeepLink(activeConstruct);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                    isDark
-                      ? "text-slate-200 hover:bg-indigo-500/20 hover:text-white"
-                      : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Link2 className="w-3.5 h-3.5 text-cyan-400" />
-                    <span>Copy pstash:// Deep Link</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setExportMenuOpen(false);
-                    copyConstructEmbedLink(activeConstruct);
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                    isDark
-                      ? "text-slate-200 hover:bg-indigo-500/20 hover:text-white"
-                      : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Share2 className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Copy Read-Only #embed Link</span>
-                  </span>
-                </button>
-                <div
-                  className={`my-1 border-t ${
-                    isDark ? "border-white/[0.08]" : "border-slate-200"
-                  }`}
-                />
-                <div
-                  className={`px-2.5 py-1 text-[10.5px] font-semibold uppercase tracking-wider ${
-                    isDark ? "text-slate-400" : "text-slate-500"
-                  }`}
-                >
-                  Open Science Infra Handoff
-                </div>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void handleStudioHandoff("figsmith")}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                    isDark
-                      ? "text-slate-200 hover:bg-violet-500/20 hover:text-white"
-                      : "text-slate-700 hover:bg-violet-50 hover:text-violet-800"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Send className="w-3.5 h-3.5 text-violet-400 shrink-0" />
-                    <span>Send to FigSmith (Vector SVG)</span>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => void handleStudioHandoff("sigcurve")}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                    isDark
-                      ? "text-slate-200 hover:bg-violet-500/20 hover:text-white"
-                      : "text-slate-700 hover:bg-violet-50 hover:text-violet-800"
-                  }`}
-                >
-                  <span className="flex items-center gap-1.5">
-                    <Send className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Send to SigCurve (Structured Table)</span>
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+          <ConstructExportMenu
+            activeConstruct={activeConstruct}
+            displayedMapMode={displayedMapMode}
+            isDark={isDark}
+          />
         )}
 
         {/* Cmd+K Command Palette Trigger Pill */}
@@ -1369,126 +477,7 @@ export const TitleBar: React.FC = () => {
           </button>
         )}
 
-        {/* Available Release Update Pill (desktop only) */}
-        {!osiMobile && !offline && updateInfo?.updateAvailable && updateInfo.latestVersion !== updateSkippedVersion && (
-          <div ref={updateMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => {
-                setExportMenuOpen(false);
-                setHelpMenuOpen(false);
-                setStudiosMenuOpen(false);
-                setUpdateMenuOpen((v) => !v);
-              }}
-              aria-expanded={updateMenuOpen}
-              aria-haspopup="dialog"
-              title={`pStash v${updateInfo.latestVersion} is available — click to download`}
-              className={`h-7 px-2 rounded-full border text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
-                isDark
-                  ? "bg-emerald-500/15 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/25"
-                  : "bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100"
-              }`}
-            >
-              <Download className="w-3 h-3" />
-              <span>Update v{updateInfo.latestVersion}</span>
-            </button>
-
-            {updateMenuOpen && (
-              <div
-                role="dialog"
-                aria-label="Update available"
-                className={`absolute right-0 top-full mt-1.5 z-50 w-72 rounded-xl border p-3 shadow-2xl backdrop-blur-xl cg-modal-in ${
-                  isDark
-                    ? "bg-[#161A26]/98 border-white/15 text-slate-100"
-                    : "bg-white border-slate-200 text-slate-900"
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-semibold">
-                      pStash v{updateInfo.latestVersion} available
-                    </div>
-                    <div
-                      className={`text-[11px] mt-0.5 ${
-                        isDark ? "text-slate-400" : "text-slate-500"
-                      }`}
-                    >
-                      Current: v{updateInfo.currentVersion}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="Close update notice"
-                    onClick={() => setUpdateMenuOpen(false)}
-                    className={`p-1 rounded cursor-pointer ${
-                      isDark
-                        ? "text-slate-400 hover:bg-white/[0.08] hover:text-slate-200"
-                        : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                    }`}
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                {updateInfo.downloadAssetName && (
-                  <div
-                    className={`mt-2 px-2 py-1 rounded-md border font-mono text-[10.5px] truncate ${
-                      isDark
-                        ? "bg-[#0B0D12] border-white/[0.08] text-slate-300"
-                        : "bg-slate-50 border-slate-200 text-slate-700"
-                    }`}
-                  >
-                    {updateInfo.downloadAssetName}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUpdateMenuOpen(false);
-                    void openReleaseDownload(updateInfo.downloadUrl);
-                  }}
-                  className="mt-2.5 w-full h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Download for {formatPlatformLabel(updateInfo.platform)}</span>
-                </button>
-
-                <div className="mt-2 flex items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUpdateMenuOpen(false);
-                      void openReleaseDownload(updateInfo.releaseUrl);
-                    }}
-                    className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer ${
-                      isDark
-                        ? "text-cyan-300 hover:bg-white/[0.06]"
-                        : "text-indigo-700 hover:bg-slate-100"
-                    }`}
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    <span>Release Notes</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      skipUpdateVersion(updateInfo.latestVersion);
-                      setUpdateMenuOpen(false);
-                    }}
-                    className={`px-2 py-1 rounded-md text-[11px] cursor-pointer ${
-                      isDark
-                        ? "text-slate-400 hover:bg-white/[0.06] hover:text-slate-200"
-                        : "text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-                    }`}
-                  >
-                    Skip v{updateInfo.latestVersion}
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <UpdatesMenu isDark={isDark} offline={offline} />
 
         {/* Terminal Drawer Toggle (desktop only) */}
         {!osiMobile && (
@@ -1512,151 +501,7 @@ export const TitleBar: React.FC = () => {
           </button>
         )}
 
-        {/* Help & Onboarding Menu (?) */}
-        <div ref={helpMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => {
-              setExportMenuOpen(false);
-              setHelpMenuOpen((v) => !v);
-            }}
-            aria-label="Help, Quick-Start Tour & Keyboard Shortcuts"
-            aria-haspopup="menu"
-            aria-expanded={helpMenuOpen}
-            title={`Help & Shortcuts (? / ${formatShortcut("/", { mod: true })})`}
-            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
-              helpMenuOpen
-                ? isDark
-                  ? "bg-white/[0.1] text-cyan-300"
-                  : "bg-slate-200 text-indigo-700"
-                : isDark
-                  ? "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-                  : "text-slate-600 hover:bg-slate-200/70 hover:text-slate-900"
-            }`}
-          >
-            <HelpCircle className="w-3.5 h-3.5" />
-          </button>
-
-          {helpMenuOpen && (
-            <div
-              role="menu"
-              aria-label="Help menu"
-              className={`absolute right-0 top-full mt-1.5 z-50 w-56 rounded-xl border p-1 shadow-2xl backdrop-blur-xl cg-modal-in ${
-                isDark
-                  ? "bg-[#161A26]/98 border-white/15 text-slate-100"
-                  : "bg-white border-slate-200 text-slate-900"
-              }`}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setHelpMenuOpen(false);
-                  openGuide();
-                }}
-                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                  isDark
-                    ? "text-slate-200 hover:bg-indigo-500/20"
-                    : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <BookOpen className="w-3.5 h-3.5 text-violet-400" />
-                  <span>User Guide Book</span>
-                </span>
-                <span
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                    isDark
-                      ? "bg-violet-500/20 text-violet-300"
-                      : "bg-violet-100 text-violet-700"
-                  }`}
-                >
-                  8 ch
-                </span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setHelpMenuOpen(false);
-                  setQuickStartOpen(true);
-                }}
-                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer ${
-                  isDark
-                    ? "text-slate-200 hover:bg-indigo-500/20"
-                    : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                }`}
-              >
-                <Sparkles className="w-3.5 h-3.5 text-cyan-500" />
-                <span>Quick-Start Tour (4 steps)</span>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setHelpMenuOpen(false);
-                  setShortcutsOpen(true);
-                }}
-                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center justify-between gap-2 cursor-pointer ${
-                  isDark
-                    ? "text-slate-200 hover:bg-indigo-500/20"
-                    : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  <Keyboard className="w-3.5 h-3.5 text-indigo-400" />
-                  <span>Keyboard Shortcuts</span>
-                </span>
-                <kbd
-                  className={`font-mono text-[11px] ${
-                    isDark ? "text-slate-400" : "text-slate-500"
-                  }`}
-                >
-                  ?
-                </kbd>
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setHelpMenuOpen(false);
-                  setScientificValidationOpen(true);
-                }}
-                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer ${
-                  isDark
-                    ? "text-slate-200 hover:bg-indigo-500/20"
-                    : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                }`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Scientific Validation &amp; Self-Test…</span>
-              </button>
-              {!osiMobile && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  disabled={offline || updateChecking}
-                  onClick={() => {
-                    setHelpMenuOpen(false);
-                    void checkForUpdates({ force: true, silent: false });
-                  }}
-                  className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-medium flex items-center gap-2 cursor-pointer disabled:opacity-60 ${
-                    isDark
-                      ? "text-slate-200 hover:bg-indigo-500/20"
-                      : "text-slate-700 hover:bg-indigo-50 hover:text-indigo-800"
-                  }`}
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 text-emerald-400 ${
-                      updateChecking ? "animate-spin" : ""
-                    }`}
-                  />
-                  <span>{updateChecking ? "Checking for Updates…" : "Check for Updates…"}</span>
-                </button>
-              )}
-            </div>
-          )}
-        </div>
+        <HelpMenu isDark={isDark} offline={offline} />
 
         {/* Theme Toggle */}
         <button
@@ -1709,17 +554,6 @@ export const TitleBar: React.FC = () => {
         </button>
       </div>
 
-      {/* Right-Click Tab Context Menu */}
-      <ContextMenu
-        isOpen={Boolean(tabContextMenu)}
-        x={tabContextMenu?.x ?? 0}
-        y={tabContextMenu?.y ?? 0}
-        items={tabMenuItems}
-        isDark={isDark}
-        ariaLabel="Construct tab actions"
-        onClose={() => setTabContextMenu(null)}
-      />
-
       <SaveToFolderModal
         isOpen={Boolean(saveToFolderConstructId)}
         construct={
@@ -1730,6 +564,9 @@ export const TitleBar: React.FC = () => {
         isDark={isDark}
         onClose={closeSaveToFolderModal}
       />
+      </div>
+      <ConstructTabStrip diagnosticsRef={diagnosticsRef} />
+
     </header>
   );
 };

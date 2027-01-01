@@ -1104,15 +1104,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               <X className="w-3.5 h-3.5" />
             </button>
           )}
-          <kbd
-            className={`px-1.5 py-0.5 rounded text-[11px] font-mono ${
+          <button
+            type="button"
+            aria-label="Close command palette (Esc)"
+            onClick={() => setOpen(false)}
+            className={`cursor-pointer px-1.5 py-0.5 rounded text-[11px] font-mono ${
               isDark
-                ? "bg-white/[0.07] text-slate-300"
-                : "bg-slate-100 text-slate-600"
+                ? "bg-white/[0.07] text-slate-300 hover:bg-white/15"
+                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
             }`}
           >
             ESC
-          </kbd>
+          </button>
         </div>
 
         {/* Results */}

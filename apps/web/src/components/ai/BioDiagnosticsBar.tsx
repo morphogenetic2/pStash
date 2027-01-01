@@ -1,9 +1,9 @@
+import { createPortal } from "react-dom";
 import React, { useMemo, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
-  ChevronDown,
-  ChevronUp,
+
   GitPullRequest,
   Info,
   MapPin,
@@ -22,7 +22,7 @@ import {
 } from "@pstash/bio-core";
 import { useWorkbenchStore } from "../../store/workbench-store";
 
-export const BioDiagnosticsBar: React.FC = () => {
+export const BioDiagnosticsBar: React.FC<{ slot?: HTMLSpanElement | null }> = ({ slot }) => {
   const constructs = useWorkbenchStore((s) => s.constructs);
   const activeConstructId = useWorkbenchStore((s) => s.activeConstructId);
   const verificationReports = useWorkbenchStore((s) => s.verificationReports);
@@ -159,23 +159,20 @@ export const BioDiagnosticsBar: React.FC = () => {
     bioProposals.length > 0 ||
     activeCallouts.length > 0;
 
+  React.useEffect(() => setExpanded(false), [activeConstructId]);
+  const showActions = activeCallouts.length > 0 || bioProposals.length > 0;
   if (!hasContent) return null;
 
   return (
-    <div
-      className={`shrink-0 border-b text-xs transition-colors ${
-        isDark
-          ? "bg-[#0F131B] border-slate-800/90 text-slate-200"
-          : "bg-slate-50/90 border-slate-200 text-slate-800"
-      }`}
-    >
-      <div className="px-3 py-1 flex items-center justify-between gap-2 min-h-[28px]">
-        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-          {diagSummary && diagSummary.total > 0 && (
+    <>
+      {slot && diagSummary && diagSummary.total > 0 && createPortal(
             <button
               type="button"
+              aria-expanded={expanded}
+              aria-label={`Bio-Linter: ${diagSummary.errors} errors, ${diagSummary.warnings} warnings, ${diagSummary.infos} tips`}
+              title={`Bio-Linter · ${activeConstruct?.name} · ${diagSummary.diagnostics[0]?.title}`}
               onClick={() => setExpanded((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md font-medium transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 px-1 h-5 rounded-md font-medium transition-colors cursor-pointer ${
                 diagSummary.errors > 0
                   ? isDark
                     ? "bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
@@ -196,45 +193,17 @@ export const BioDiagnosticsBar: React.FC = () => {
               ) : (
                 <Info className="w-3.5 h-3.5" />
               )}
-              <span>
-                Bio-Linter: {diagSummary.errors > 0 ? `${diagSummary.errors} err` : ""}
-                {diagSummary.errors > 0 && diagSummary.warnings > 0 ? " Â· " : ""}
-                {diagSummary.warnings > 0 ? `${diagSummary.warnings} warn` : ""}
-                {diagSummary.errors === 0 && diagSummary.warnings === 0
-                  ? `${diagSummary.infos} tip`
-                  : ""}
-              </span>
-              {expanded ? (
-                <ChevronUp className="w-3 h-3 opacity-75" />
-              ) : (
-                <ChevronDown className="w-3 h-3 opacity-75" />
-              )}
-            </button>
-          )}
-
-          {/* First diagnostic inline quick fix preview when collapsed */}
-          {!expanded && diagSummary && diagSummary.diagnostics[0] && (
-            <div className="hidden md:flex items-center gap-2 min-w-0 truncate">
-              <span className={isDark ? "text-slate-400 truncate" : "text-slate-600 truncate"}>
-                {diagSummary.diagnostics[0].title}
-              </span>
-              {diagSummary.diagnostics[0].quickFix && (
-                <button
-                  type="button"
-                  onClick={() => runQuickFix(diagSummary.diagnostics[0])}
-                  className={`shrink-0 inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium cursor-pointer ${
-                    isDark
-                      ? "border-indigo-500/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/25"
-                      : "border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
-                  }`}
-                >
-                  <Wrench className="w-3 h-3" />
-                  {diagSummary.diagnostics[0].quickFix.label}
-                </button>
-              )}
-            </div>
-          )}
-
+              <span>{diagSummary.total}</span>
+            </button>, slot)}
+      {(showActions || expanded) && <div
+      className={`shrink-0 border-b text-xs transition-colors ${
+        isDark
+          ? "bg-[#0F131B] border-slate-800/90 text-slate-200"
+          : "bg-slate-50/90 border-slate-200 text-slate-800"
+      }`}
+    >
+      {showActions && <div className="px-3 py-1 flex items-center justify-between gap-2 min-h-[28px]">
+        <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
           {/* Active Agent Callout Pins */}
           {activeCallouts.map((pin) => (
             <div
@@ -282,7 +251,7 @@ export const BioDiagnosticsBar: React.FC = () => {
             </span>
           </button>
         )}
-      </div>
+      </div>}
 
       {/* Expanded Biological Linter List */}
       {expanded && diagSummary && diagSummary.diagnostics.length > 0 && (
@@ -348,6 +317,7 @@ export const BioDiagnosticsBar: React.FC = () => {
           ))}
         </div>
       )}
-    </div>
+    </div>}
+    </>
   );
 };

@@ -925,9 +925,10 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
       const container = containerRef.current;
       if (!container) return;
       const update = () => {
-        const rect = container.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          sizeRef.current = { width: rect.width, height: rect.height };
+        // Measure layout independently of panel entrance transforms.
+        const rect = container;
+        if (rect.clientWidth > 0 && rect.clientHeight > 0) {
+          sizeRef.current = { width: rect.clientWidth, height: rect.clientHeight };
           scheduleRender();
         }
       };
@@ -965,18 +966,27 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
       return best?.hit ?? null;
     }, []);
 
+    // Map the displayed canvas back to the logical coordinates used to draw the bands.
+    function pointerPosition(e: React.PointerEvent<HTMLCanvasElement>) {
+      const bounds = e.currentTarget.getBoundingClientRect();
+      if (!bounds.width || !bounds.height) return null;
+      const { width, height } = sizeRef.current;
+      return {
+        x: ((e.clientX - bounds.left) * width) / bounds.width,
+        y: ((e.clientY - bounds.top) * height) / bounds.height,
+      };
+    }
+
     const handlePointerMove = useCallback(
       (e: React.PointerEvent<HTMLCanvasElement>) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
+        const point = pointerPosition(e);
+        if (!point) return;
+        const { x, y } = point;
         const prevHover = hoverRef.current;
         const hit = findBandAt(x, y);
 
         hoverRef.current = hit ? { hit, x, y } : null;
-        canvas.style.cursor = hit ? "pointer" : "default";
+        e.currentTarget.style.cursor = hit ? "pointer" : "default";
 
         const key = hit ? `${hit.laneId}:${hit.bandIndex}` : null;
         if (key !== lastHoverKeyRef.current) {
@@ -995,11 +1005,9 @@ export const AgaroseGelCanvas = forwardRef<AgaroseGelCanvasHandle, AgaroseGelCan
 
     const handlePointerDown = useCallback(
       (e: React.PointerEvent<HTMLCanvasElement>) => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const rect = canvas.getBoundingClientRect();
-        const x = e.clientX - rect.left;
-        const y = e.clientY - rect.top;
+        const point = pointerPosition(e);
+        if (!point) return;
+        const { x, y } = point;
         const hit = findBandAt(x, y);
         if (hit) {
           propsRef.current.onBandClick?.(hit);
