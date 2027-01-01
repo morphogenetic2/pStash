@@ -3,8 +3,11 @@ import {
   cloneGibsonAssembly,
   deleteRange,
   insertSequence,
+  reverseComplementConstruct,
+  rotateOrigin,
   type Construct,
 } from "@pstash/bio-core";
+import { extractAssemblyFragmentsForCloningMix } from "../lib/cloning-mix-extract";
 import {
   cycleBaseColorScheme,
   extractConstructFragmentSpans,
@@ -81,6 +84,67 @@ describe("sequence-base-colors", () => {
     const spansAfterDel = extractConstructFragmentSpans(afterDel, "light");
     expect(spansAfterDel[0].end).toBe(vecSeq.length);
     expect(spansAfterDel[1].start).toBe(vecSeq.length);
+  });
+
+  it("keeps fragment color spans aligned across rotateOrigin (re-indexing) and reverseComplementConstruct", () => {
+    const vec = makePlasmid("v1", "pVector", vecSeq);
+    const ins = makePlasmid("i1", "GFP", insSeq);
+
+    const res = cloneGibsonAssembly({
+      parts: [
+        { construct: vec, label: "pVector", color: "#047857" },
+        { construct: ins, label: "GFP", color: "#BE123C" },
+      ],
+      overlapLength: 20,
+      outputTopology: "circular",
+    });
+
+    const totalLen = vecSeq.length + insSeq.length;
+    // Rotate origin inside pVector (at bp 120): pVector splits across origin, GFP shifts to [vecLen - 120, totalLen - 120)
+    const rotated = rotateOrigin(res.construct, 120);
+    const rotSpans = extractConstructFragmentSpans(rotated, "light");
+    expect(rotSpans).toHaveLength(3);
+    expect(rotSpans[0]).toMatchObject({
+      start: 0,
+      end: vecSeq.length - 120,
+      parentName: "pVector",
+      topColor: "#047857",
+    });
+    expect(rotSpans[1]).toMatchObject({
+      start: vecSeq.length - 120,
+      end: totalLen - 120,
+      parentName: "GFP",
+      topColor: "#BE123C",
+    });
+    expect(rotSpans[2]).toMatchObject({
+      start: totalLen - 120,
+      end: totalLen,
+      parentName: "pVector",
+      topColor: "#047857",
+    });
+    // The GFP fragment bases in the rotated sequence match insSeq exactly at rotSpans[1]
+    expect(rotated.sequence.slice(rotSpans[1].start, rotSpans[1].end)).toBe(insSeq);
+
+    // Cloning Mix extractor merges the wrap-split vector back into 2 total fragments
+    const mix = extractAssemblyFragmentsForCloningMix(rotated);
+    expect(mix?.totalParts).toBe(2);
+    expect(mix?.vector).toMatchObject({ name: "pVector", lengthBp: vecSeq.length });
+    expect(mix?.inserts).toHaveLength(1);
+    expect(mix?.inserts[0]).toMatchObject({ name: "GFP", lengthBp: insSeq.length });
+
+    // Rotating back to the original origin coalesces the split vector spans cleanly into 2 spans
+    const rotatedBack = rotateOrigin(rotated, totalLen - 120);
+    const backSpans = extractConstructFragmentSpans(rotatedBack, "light");
+    expect(backSpans).toHaveLength(2);
+    expect(backSpans[0]).toMatchObject({ start: 0, end: vecSeq.length, parentName: "pVector" });
+    expect(backSpans[1]).toMatchObject({ start: vecSeq.length, end: totalLen, parentName: "GFP" });
+
+    // Reverse-complement mirrors fragment spans to match the flipped sequence
+    const rc = reverseComplementConstruct(res.construct);
+    const rcSpans = extractConstructFragmentSpans(rc, "light");
+    expect(rcSpans).toHaveLength(2);
+    expect(rcSpans[0]).toMatchObject({ start: 0, end: insSeq.length, parentName: "GFP" });
+    expect(rcSpans[1]).toMatchObject({ start: insSeq.length, end: totalLen, parentName: "pVector" });
   });
 
   it("defaults assembled constructs to fragment coloring while respecting per-construct and global overrides", () => {

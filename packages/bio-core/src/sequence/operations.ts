@@ -31,12 +31,16 @@ function mod(n: number, m: number): number {
 
 /**
  * Remaps `childStart`/`childEnd` on the construct's own latest assembly history node
- * so fragment-origin base colors stay aligned after insert/delete/replace edits.
+ * so fragment-origin base colors stay aligned after edits, origin rotations, and RC flips.
+ * Supports 1-to-many splits (e.g. rotating a span across origin 0) and coalesces adjacent
+ * pieces from the same fragment.
  */
 function remapOwnHistorySourceSpans(
   history: readonly CloningHistoryNode[],
   constructId: string,
-  transform: (span: HistorySourceSpan) => { start: number; end: number } | null,
+  transform: (
+    span: HistorySourceSpan,
+  ) => Array<{ start: number; end: number; inverted?: boolean }>,
 ): CloningHistoryNode[] | undefined {
   let targetIdx = -1;
   for (let i = history.length - 1; i >= 0; i--) {
@@ -50,17 +54,40 @@ function remapOwnHistorySourceSpans(
   if (targetIdx < 0) return undefined;
 
   const target = history[targetIdx];
-  const nextSpans: HistorySourceSpan[] = [];
+  const rawSpans: HistorySourceSpan[] = [];
   for (const span of target.sourceSpans ?? []) {
-    const mapped = transform(span);
-    if (mapped && mapped.end > mapped.start) {
-      nextSpans.push({
-        ...span,
-        childStart: mapped.start,
-        childEnd: mapped.end,
-      });
+    for (const mapped of transform(span)) {
+      if (mapped.end > mapped.start) {
+        rawSpans.push({
+          ...span,
+          childStart: mapped.start,
+          childEnd: mapped.end,
+          ...(mapped.inverted !== undefined ? { inverted: mapped.inverted } : {}),
+        });
+      }
     }
   }
+  rawSpans.sort((a, b) => a.childStart - b.childStart || a.childEnd - b.childEnd);
+
+  const nextSpans: HistorySourceSpan[] = [];
+  for (const sp of rawSpans) {
+    const prev = nextSpans[nextSpans.length - 1];
+    if (
+      prev &&
+      prev.childEnd === sp.childStart &&
+      prev.parentId === sp.parentId &&
+      prev.parentName === sp.parentName &&
+      prev.parentStart === sp.parentStart &&
+      prev.parentEnd === sp.parentEnd &&
+      prev.color === sp.color &&
+      Boolean(prev.inverted) === Boolean(sp.inverted)
+    ) {
+      prev.childEnd = sp.childEnd;
+    } else {
+      nextSpans.push({ ...sp });
+    }
+  }
+
   const nextHistory = history.slice();
   nextHistory[targetIdx] = {
     ...target,
@@ -309,11 +336,11 @@ export function insertSequence(
   });
 
   const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
-    if (span.childEnd <= pos) return { start: span.childStart, end: span.childEnd };
+    if (span.childEnd <= pos) return [{ start: span.childStart, end: span.childEnd }];
     if (span.childStart >= pos) {
-      return { start: span.childStart + insLen, end: span.childEnd + insLen };
+      return [{ start: span.childStart + insLen, end: span.childEnd + insLen }];
     }
-    return { start: span.childStart, end: span.childEnd + insLen };
+    return [{ start: span.childStart, end: span.childEnd + insLen }];
   });
 
   return {
@@ -522,13 +549,14 @@ export function deleteRange(construct: Construct, start: number, end: number): C
       })
     : undefined;
 
-  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) =>
-    adjustSegmentForLinearDelete(
+  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
+    const updated = adjustSegmentForLinearDelete(
       { start: span.childStart, end: span.childEnd },
       delStart,
       delEnd,
-    ),
-  );
+    );
+    return updated ? [updated] : [];
+  });
 
   return {
     ...construct,
@@ -745,12 +773,19 @@ export function replaceRange(
             })
           : undefined;
 
+        const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
+          const ns = Math.max(span.childStart, e) - e;
+          const ne = Math.min(span.childEnd, s) - e;
+          return ne > ns ? [{ start: ns, end: ne }] : [];
+        });
+
         return {
           ...construct,
           sequence: newSeq,
           features,
           primers,
           alignments,
+          ...(history !== undefined ? { history } : {}),
           ...(crisprGuides !== undefined ? { crisprGuides } : {}),
           metadata: {
             ...construct.metadata,
@@ -905,20 +940,20 @@ export function replaceRange(
     : undefined;
 
   const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
-    if (span.childEnd <= repStart) return { start: span.childStart, end: span.childEnd };
+    if (span.childEnd <= repStart) return [{ start: span.childStart, end: span.childEnd }];
     if (span.childStart >= repEnd) {
-      return { start: span.childStart + delta, end: span.childEnd + delta };
+      return [{ start: span.childStart + delta, end: span.childEnd + delta }];
     }
     if (span.childStart < repStart && span.childEnd > repEnd) {
-      return { start: span.childStart, end: span.childEnd + delta };
+      return [{ start: span.childStart, end: span.childEnd + delta }];
     }
     if (span.childStart < repStart && span.childEnd > repStart) {
-      return { start: span.childStart, end: repStart + insLen };
+      return [{ start: span.childStart, end: repStart + insLen }];
     }
     if (span.childStart < repEnd && span.childEnd > repEnd) {
-      return { start: repStart + insLen, end: span.childEnd + delta };
+      return [{ start: repStart + insLen, end: span.childEnd + delta }];
     }
-    return null;
+    return [];
   });
 
   return {
@@ -1063,12 +1098,17 @@ export function rotateOrigin(construct: Construct, newOrigin: number): Construct
     };
   });
 
+  const history = remapOwnHistorySourceSpans(construct.history, construct.id, (span) =>
+    rotateLinearSeg({ start: span.childStart, end: span.childEnd }),
+  );
+
   return {
     ...construct,
     sequence: newSeq,
     features,
     primers,
     alignments,
+    ...(history !== undefined ? { history } : {}),
     crisprGuides,
     metadata: {
       ...construct.metadata,
@@ -1179,6 +1219,12 @@ export function reverseComplementConstruct(construct: Construct): Construct {
     },
   };
 
+  const remappedHistory = remapOwnHistorySourceSpans(construct.history, construct.id, (span) => {
+    const start = Math.max(0, Math.min(len, len - span.childEnd));
+    const end = Math.max(0, Math.min(len, len - span.childStart));
+    return end > start ? [{ start, end, inverted: !span.inverted }] : [];
+  });
+
   return {
     ...construct,
     sequence: newSeq,
@@ -1186,7 +1232,7 @@ export function reverseComplementConstruct(construct: Construct): Construct {
     primers,
     alignments,
     crisprGuides,
-    history: [...construct.history, historyNode],
+    history: [...(remappedHistory ?? construct.history), historyNode],
     metadata: {
       ...construct.metadata,
       updatedAt: timestamp,

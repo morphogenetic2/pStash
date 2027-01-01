@@ -95,10 +95,39 @@ export function extractAssemblyFragmentsForCloningMix(
     const spans = node.sourceSpans;
     if (!Array.isArray(spans) || spans.length < 2) continue;
 
-    const rawParts = spans
-      .map((s, idx) => ({
-        name: s.parentName?.trim() || `Fragment_${idx + 1}`,
+    // Merge a circular fragment that was split across origin 0 by `rotateOrigin`
+    // (i.e. first span starts at 0, last span ends at seqLen, same provenance metadata).
+    const mergedSpans = spans
+      .filter((s) => s.childEnd > s.childStart)
+      .map((s) => ({
+        parentId: s.parentId,
+        name: s.parentName?.trim() || "",
+        color: s.color,
+        inverted: Boolean(s.inverted),
+        childStart: s.childStart,
+        childEnd: s.childEnd,
         lengthBp: Math.max(0, Math.round(s.childEnd - s.childStart)),
+      }));
+    if (mergedSpans.length >= 3) {
+      const first = mergedSpans[0];
+      const last = mergedSpans[mergedSpans.length - 1];
+      if (
+        first.childStart === 0 &&
+        last.childEnd === seqLen &&
+        first.parentId === last.parentId &&
+        first.name === last.name &&
+        first.color === last.color &&
+        first.inverted === last.inverted
+      ) {
+        first.lengthBp += last.lengthBp;
+        mergedSpans.pop();
+      }
+    }
+
+    const rawParts = mergedSpans
+      .map((s, idx) => ({
+        name: s.name || `Fragment_${idx + 1}`,
+        lengthBp: s.lengthBp,
       }))
       .filter((p) => p.lengthBp > 0);
 
