@@ -43,14 +43,10 @@ import {
   type FontPreset,
   drawCanvasTooltip,
   getCanvasTheme,
-  getContrastTextColor,
   getFeatureColor,
-  getFeatureDefaultStroke,
-  getRelativeLuminance,
   setupRetinaCanvas,
   snapHairline,
   traceRoundedRect,
-  truncateTextWithEllipsis,
   useCanvasFontPreset,
   useCanvasFontReady,
   useDevicePixelRatio,
@@ -62,8 +58,6 @@ import {
   bpToRowCol,
   clampBp,
   colToPixelX,
-  complementBase,
-  computeBasesPerRow,
   extendSelectionWithFeatureSpan,
   formatBp,
   getFeatureCircularSpan,
@@ -71,22 +65,31 @@ import {
   hitTestRects,
   normalizeCircularRange,
   packIntervalsIntoLanes,
-  pixelXToCol,
-  pixelXToFullCoverBoundary,
-  reverseComplement,
-  rowColToBp,
-  translateCodon,
 } from "./geometry";
 import {
-  type RowLayoutMetrics,
   type RowLayoutTable,
-  buildRowLayoutTable,
-  computeRowLayoutMetrics,
   computeScrollTopForAnchorAdaptive,
   computeTopScrollAnchorAdaptive,
   findRowAtY,
   getVisibleRowRange,
 } from "./adaptive-row-layout";
+import { drawSequenceBases } from "./drawSequenceBases";
+import { drawCutSites } from "./drawCutSites";
+import { drawTranslation } from "./drawTranslation";
+import { drawFeatures } from "./drawFeatures";
+import { drawPrimers } from "./drawPrimers";
+import { drawAlignments } from "./drawAlignments";
+import { drawSelectionOverlay } from "./drawSelectionOverlay";
+import type {
+  SequenceFrame,
+  SequenceTrackVisibility,
+  StagedSequenceEditVisual,
+  PrecomputedPrimer,
+  CodonHitData,
+  HoverInfo,
+} from "./sequence-render-types";
+import { useSequenceLayout } from "./useSequenceLayout";
+import * as hitTest from "./sequence-hit-testing";
 import {
   getSequenceScrollPosition,
   saveSequenceScrollPosition,
@@ -104,27 +107,25 @@ import {
 } from "./touch-gestures";
 import {
   type FragmentColorSpan,
-  type SequenceBaseColorScheme,
   extractConstructFragmentSpans,
 } from "./sequence-base-colors";
 
-export type TranslationTrackMode = "none" | "cds" | "frames_forward" | "frames_6";
-export type AminoAcidFormat = "1-letter" | "3-letter";
+import {
+  type CdsInterval,
+  buildCdsIntervals,
+  snapBpToCodonStart,
+} from "./sequence-codons";
+import { type IndexedCutSite, indexCutSites } from "./sequence-cut-sites";
 
-export interface SequenceTrackVisibility {
-  indices: boolean;
-  complement: boolean;
-  translation: TranslationTrackMode;
-  aminoAcidFormat: AminoAcidFormat;
-  features: boolean;
-  enzymes: boolean;
-  uniqueCuttersOnly: boolean;
-  primers: boolean;
-  alignments: boolean;
-  groupBases: boolean;
-  adaptiveRowHeight: boolean;
-  baseColorScheme: SequenceBaseColorScheme;
-}
+export { buildCdsIntervals, computeCdsRowCodons } from "./sequence-codons";
+export type { CdsInterval, CdsRowCodon } from "./sequence-codons";
+
+export type {
+  AminoAcidFormat,
+  SequenceTrackVisibility,
+  StagedSequenceEditVisual,
+  TranslationTrackMode,
+} from "./sequence-render-types";
 
 export const DEFAULT_SEQUENCE_TRACKS: SequenceTrackVisibility = {
   indices: true,
@@ -161,13 +162,6 @@ export type DirectEditKeyAction =
   | { kind: "commit" }
   | { kind: "cancel" }
   | { kind: "click_away" };
-
-export interface StagedSequenceEditVisual {
-  mode: "insert" | "replace" | "delete";
-  start: number;
-  end: number;
-  wrapsOrigin?: boolean;
-}
 
 export interface SequenceCanvasProps {
   construct: Construct;
@@ -234,13 +228,6 @@ interface ScrollState {
   glideDurationMs: number;
 }
 
-interface CodonHitData {
-  startBp: number;
-  endBp: number;
-  phase: number;
-  laneIndex: number;
-}
-
 interface DragState {
   mode: "none" | "select" | "resize_start" | "resize_end" | "scrollbar";
   anchorBp: number;
@@ -254,337 +241,12 @@ interface DragState {
   moved: boolean;
 }
 
-function snapBpToCodonStart(bp: number, phase: number, seqLength: number): number {
-  if (seqLength <= 0) return 0;
-  const clamped = Math.max(0, Math.min(seqLength - 1, bp));
-  const diff = (((clamped - phase) % 3) + 3) % 3;
-  const candidate = clamped - diff;
-  if (candidate < 0) return phase < seqLength ? phase : 0;
-  return candidate;
-}
-
-interface HoverInfo {
-  bp: number;
-  boundaryBp: number;
-  row: number;
-  x: number;
-  y: number;
-  feature?: Feature;
-  site?: CutSite;
-  primer?: Primer;
-  primerItem?: PrecomputedPrimer;
-  variant?: AlignmentVariant;
-}
 
 type LastClickTarget =
   | { kind: "feature"; data: Feature; clientX: number; clientY: number; time: number }
   | { kind: "primer"; data: Primer; clientX: number; clientY: number; time: number }
   | { kind: "enzyme"; data: CutSite; clientX: number; clientY: number; time: number };
 
-export interface CdsInterval {
-  feature: Feature;
-  start: number;
-  end: number;
-  strand: 1 | -1;
-  wrapsOrigin?: boolean;
-  wrapSegment?: "tail" | "head";
-  tailBases?: number;
-  headBases?: number;
-  tailStart?: number;
-  headEnd?: number;
-  tailLength?: number;
-  headLength?: number;
-}
-
-export interface CdsRowCodon {
-  startBp: number;
-  codonStr: string;
-  aminoAcid: ReturnType<typeof translateCodon>;
-  codonIndex: number;
-  reverse: boolean;
-  basesInRow: number;
-  isCrossOrigin: boolean;
-}
-
-/**
- * Builds linear CDS intervals (with explicit `tailBases` and `headBases` for
- * circular origin-wrapping features) for CDS-aligned translation tracks.
- */
-export function buildCdsIntervals(
-  features: readonly Feature[],
-  topology: Construct["topology"],
-  seqLength: number,
-): CdsInterval[] {
-  const list: CdsInterval[] = [];
-  for (const f of features) {
-    const hasTranslationQualifier = Boolean(
-      f.qualifiers &&
-        Array.isArray(f.qualifiers.translation) &&
-        f.qualifiers.translation.length > 0,
-    );
-    const isTranslatedFeature =
-      f.type === "CDS" ||
-      f.type === "gene" ||
-      f.type === "reporter" ||
-      f.type === "resistance" ||
-      f.translationTable !== undefined ||
-      hasTranslationQualifier;
-    if (!isTranslatedFeature) continue;
-    const strand: 1 | -1 = f.strand === -1 ? -1 : 1;
-    const spans = getLinearFeatureSpans(f, seqLength);
-    const wrapsOrigin =
-      topology === "circular" &&
-      spans.length === 2 &&
-      spans[0].end === seqLength &&
-      spans[1].start === 0;
-    if (wrapsOrigin) {
-      const tailLen = spans[0].end - spans[0].start;
-      const headLen = spans[1].end;
-      const tailBases =
-        strand === 1 ? tailLen % 3 : headLen % 3 > 0 ? 3 - (headLen % 3) : 0;
-      const headBases =
-        strand === 1 ? (tailBases > 0 ? 3 - tailBases : 0) : headLen % 3;
-      const common = {
-        feature: f,
-        strand,
-        wrapsOrigin: true as const,
-        tailBases,
-        headBases,
-        tailStart: spans[0].start,
-        headEnd: spans[1].end,
-        tailLength: tailLen,
-        headLength: headLen,
-      };
-      list.push({
-        ...common,
-        start: spans[0].start,
-        end: spans[0].end,
-        wrapSegment: "tail",
-      });
-      list.push({
-        ...common,
-        start: spans[1].start,
-        end: spans[1].end,
-        wrapSegment: "head",
-      });
-    } else {
-      for (const span of spans) {
-        list.push({ feature: f, start: span.start, end: span.end, strand });
-      }
-    }
-  }
-  return list;
-}
-
-function countCodonBasesInRow(startBp: number, rowStartBp: number, rowEndBp: number): number {
-  const rowLen = rowEndBp - rowStartBp;
-  if (rowLen <= 0) return 0;
-  const rawC0 = startBp - rowStartBp;
-  const rawC2 = rawC0 + 2;
-  if (rawC2 < 0 || rawC0 >= rowLen) return 0;
-  return Math.min(rowLen - 1, rawC2) - Math.max(0, rawC0) + 1;
-}
-
-/**
- * Computes all CDS codons intersecting `[rowStartBp, rowEndBp)` in 5'->3' reading frame,
- * handling both `+1` and `-1` circular origin-wrapping CDSs without duplicating
- * cross-origin bridging codons on single-row constructs.
- */
-export function computeCdsRowCodons(
-  cdsIntervals: readonly CdsInterval[],
-  seq: string,
-  seqLength: number,
-  rowStartBp: number,
-  rowEndBp: number,
-): CdsRowCodon[] {
-  const codons: CdsRowCodon[] = [];
-  if (seqLength <= 0 || rowEndBp <= rowStartBp) return codons;
-
-  // Higher-index intervals (including user manual translations appended after construct features)
-  // take precedence on overlapping base positions so Sense/Antisense letters never stack on top of each other.
-  const occupiedBps = new Set<number>();
-
-  const pushCodon = (
-    startBp: number,
-    codonStr: string,
-    codonIndex: number,
-    reverse: boolean,
-    isCrossOrigin: boolean,
-  ) => {
-    if (codonStr.length !== 3) return;
-    const basesInRow = countCodonBasesInRow(startBp, rowStartBp, rowEndBp);
-    if (basesInRow <= 0) return;
-    for (let k = 0; k < 3; k++) {
-      const bp = startBp + k;
-      if (bp >= rowStartBp && bp < rowEndBp && occupiedBps.has(bp)) {
-        return;
-      }
-    }
-    for (let k = 0; k < 3; k++) {
-      const bp = startBp + k;
-      if (bp >= rowStartBp && bp < rowEndBp) {
-        occupiedBps.add(bp);
-      }
-    }
-    codons.push({
-      startBp,
-      codonStr,
-      aminoAcid: translateCodon(reverse ? reverseComplement(codonStr) : codonStr),
-      codonIndex,
-      reverse,
-      basesInRow,
-      isCrossOrigin,
-    });
-  };
-
-  for (let ci = cdsIntervals.length - 1; ci >= 0; ci--) {
-    const cds = cdsIntervals[ci];
-    if (cds.end <= rowStartBp || cds.start >= rowEndBp) continue;
-    const overlapStart = Math.max(cds.start, rowStartBp);
-    const overlapEnd = Math.min(cds.end, rowEndBp);
-    const tailBases = cds.tailBases ?? 0;
-    const headBases = cds.headBases ?? 0;
-    const isTailSeg = cds.wrapSegment ? cds.wrapSegment === "tail" : cds.end === seqLength;
-    const isHeadSeg = cds.wrapSegment ? cds.wrapSegment === "head" : cds.start === 0;
-
-    if (cds.strand === 1) {
-      const segPhaseOffset = cds.wrapsOrigin && isHeadSeg ? headBases : 0;
-      const anchorStart = cds.start + segPhaseOffset;
-      const baseCodonIdx =
-        cds.wrapsOrigin && isHeadSeg ? Math.ceil((cds.tailLength ?? 0) / 3) : 0;
-      const firstCodonIdx = Math.max(0, Math.floor((overlapStart - anchorStart) / 3));
-      const startBpLoop = anchorStart + firstCodonIdx * 3;
-      const backBp =
-        startBpLoop - 3 >= anchorStart && startBpLoop > rowStartBp
-          ? startBpLoop - 3
-          : startBpLoop;
-      for (let bp = backBp; bp + 3 <= cds.end && bp < overlapEnd; bp += 3) {
-        if (bp + 3 <= rowStartBp) continue;
-        const idx = baseCodonIdx + Math.floor((bp - anchorStart) / 3);
-        pushCodon(bp, seq.slice(bp, bp + 3), idx, false, false);
-      }
-
-      if (cds.wrapsOrigin && tailBases > 0 && headBases > 0 && seqLength >= 3) {
-        const originStart = seqLength - tailBases;
-        if (
-          cds.tailStart !== undefined &&
-          cds.headEnd !== undefined &&
-          originStart >= cds.tailStart &&
-          headBases <= cds.headEnd
-        ) {
-          const crossCodon = seq.slice(originStart) + seq.slice(0, headBases);
-          const idx = Math.floor((originStart - cds.tailStart) / 3);
-          if (isTailSeg && rowEndBp === seqLength && tailBases >= 2) {
-            pushCodon(originStart, crossCodon, idx, false, true);
-          } else if (isHeadSeg && rowStartBp === 0 && headBases >= 2) {
-            pushCodon(-tailBases, crossCodon, idx, false, true);
-          }
-        }
-      }
-    } else {
-      const effectiveEnd =
-        cds.wrapsOrigin && isTailSeg ? seqLength - tailBases : cds.end;
-      const baseCodonIdx =
-        cds.wrapsOrigin && isTailSeg ? Math.ceil((cds.headLength ?? 0) / 3) : 0;
-      const rem = (((effectiveEnd - overlapStart) % 3) + 3) % 3;
-      const alignedStart = overlapStart + rem;
-      const backBp =
-        alignedStart - 3 >= cds.start && alignedStart > rowStartBp
-          ? alignedStart - 3
-          : alignedStart;
-      for (
-        let bp = Math.max(cds.start, backBp);
-        bp + 3 <= effectiveEnd && bp < overlapEnd;
-        bp += 3
-      ) {
-        if (bp + 3 <= rowStartBp) continue;
-        const idx = baseCodonIdx + Math.floor((effectiveEnd - (bp + 3)) / 3);
-        pushCodon(bp, seq.slice(bp, bp + 3), idx, true, false);
-      }
-
-      if (cds.wrapsOrigin && tailBases > 0 && headBases > 0 && seqLength >= 3) {
-        const originStart = seqLength - tailBases;
-        if (
-          cds.tailStart !== undefined &&
-          cds.headEnd !== undefined &&
-          originStart >= cds.tailStart &&
-          headBases <= cds.headEnd
-        ) {
-          const crossCodon = seq.slice(originStart) + seq.slice(0, headBases);
-          const idx = Math.floor(cds.headEnd / 3);
-          if (isTailSeg && rowEndBp === seqLength && tailBases >= 2) {
-            pushCodon(originStart, crossCodon, idx, true, true);
-          } else if (isHeadSeg && rowStartBp === 0 && headBases >= 2) {
-            pushCodon(-tailBases, crossCodon, idx, true, true);
-          }
-        }
-      }
-    }
-  }
-
-  return codons;
-}
-
-interface IndexedCutSite {
-  site: CutSite;
-  segStart: number;
-  segEnd: number;
-  wrapsOrigin: boolean;
-  showPill: boolean;
-  minPos: number;
-  maxPos: number;
-}
-
-interface PrecomputedPrimer {
-  id: string;
-  bindingId: string;
-  primer: Primer;
-  start: number;
-  end: number;
-  lane: number;
-  strand: 1 | -1;
-  isStartSegment: boolean;
-  isEndSegment: boolean;
-  /** Annealed primer nucleotide letters oriented left-to-right across [start, end). */
-  displayAnnealBases: string;
-  /** 0-indexed construct bp coordinates within [start, end) that mismatch the template. */
-  mismatchBps: Set<number>;
-  /** Total mismatches across all segments of this binding site. */
-  totalMismatches: number;
-  /** Total annealed length in bp across all segments of this binding site. */
-  annealingLength: number;
-  /** Non-annealing 5' overhang length in nt. */
-  tailLength: number;
-  /** 5' overhang letters oriented left-to-right for rendering at the 5' end. */
-  overhangBases: string;
-  /** Non-annealing 3' overhang length in nt (for 5'-only secondary binding sites). */
-  threePrimeTailLength: number;
-  /** 3' overhang letters oriented left-to-right for rendering at the 3' end. */
-  threePrimeOverhangBases?: string;
-  bindingKind: PrimerBindingKind;
-  isSecondarySite?: boolean;
-  /** Full binding site coordinates (may wrap origin when bindingStart > bindingEnd). */
-  bindingStart: number;
-  bindingEnd: number;
-  /** Effective annealing melting temperature (°C) if available. */
-  tm?: number;
-}
-
-/** Binary searches first index in sorted `sites` where `maxPos >= rowStartBp`. */
-function lowerBoundCutSites(sites: IndexedCutSite[], rowStartBp: number): number {
-  let lo = 0;
-  let hi = sites.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    // Note: sites are sorted by minPos; maxSpan is at most ~30bp so back up slightly
-    if (sites[mid].minPos < rowStartBp - 48) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
-  }
-  return lo;
-}
 
 export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasProps>(
   function SequenceCanvas(
@@ -1114,54 +776,10 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     }, [construct, seq, seqLength, tracks.primers, primerHybridization, Boolean(stagedEdit)]);
 
     // Precompute sorted visible cut sites indexed for binary search per row (splits origin-wrapping recognition motifs!)
-    const indexedCutSites = useMemo<IndexedCutSite[]>(() => {
-      if (!tracks.enzymes || cutSites.length === 0) return [];
-      const list = tracks.uniqueCuttersOnly
-        ? cutSites.filter((s) => (s.totalCutsForEnzyme ?? 1) === 1)
-        : cutSites;
-      const entries: IndexedCutSite[] = [];
-      for (const site of list) {
-        if (site.recognitionStart > site.recognitionEnd && seqLength > 0) {
-          entries.push({
-            site,
-            segStart: site.recognitionStart,
-            segEnd: seqLength,
-            wrapsOrigin: true,
-            showPill: true,
-            minPos: site.topCut >= site.recognitionStart
-              ? Math.min(site.recognitionStart, site.topCut)
-              : site.recognitionStart,
-            maxPos: seqLength,
-          });
-          if (site.recognitionEnd > 0) {
-            entries.push({
-              site,
-              segStart: 0,
-              segEnd: site.recognitionEnd,
-              wrapsOrigin: true,
-              showPill: false,
-              minPos: 0,
-              maxPos: Math.max(
-                site.recognitionEnd,
-                site.topCut <= site.recognitionEnd ? site.topCut : 0,
-                site.bottomCut <= site.recognitionEnd ? site.bottomCut : 0,
-              ),
-            });
-          }
-        } else {
-          entries.push({
-            site,
-            segStart: site.recognitionStart,
-            segEnd: site.recognitionEnd,
-            wrapsOrigin: false,
-            showPill: true,
-            minPos: Math.min(site.recognitionStart, site.topCut, site.bottomCut),
-            maxPos: Math.max(site.recognitionEnd, site.topCut, site.bottomCut),
-          });
-        }
-      }
-      return entries.sort((a, b) => a.minPos - b.minPos);
-    }, [cutSites, seqLength, tracks.enzymes, tracks.uniqueCuttersOnly]);
+    const indexedCutSites = useMemo(
+      () => (tracks.enzymes ? indexCutSites(cutSites, seqLength, tracks.uniqueCuttersOnly) : []),
+      [cutSites, seqLength, tracks.enzymes, tracks.uniqueCuttersOnly],
+    );
 
     // Precompute variant lookup map for O(1) per-base verification highlight
     const variantByPos = useMemo(() => {
@@ -1190,71 +808,18 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       return positions;
     }, [indexedCutSites, tracks.enzymes]);
 
-    // Compute global fallback row vertical layout metrics (crisp 13px nucleotides, >=10.5px micro-labels)
-    const rowMetrics = useMemo<RowLayoutMetrics>(
-      () =>
-        computeRowLayoutMetrics(
-          {
-            seqLength,
-            indices: tracks.indices,
-            complement: tracks.complement,
-            translationMode: tracks.translation,
-            features: tracks.features,
-            enzymes: tracks.enzymes,
-            primers: tracks.primers,
-            alignments: tracks.alignments,
-            groupBases: tracks.groupBases,
-          },
-          {
-            hasEnzymePill: enzymePillPositions.length > 0,
-            forwardPrimerLaneCount: precomputedPrimers.forwardLaneCount,
-            hasCdsCodon: cdsIntervals.length > 0,
-            featureLaneCount: packedFeatures.laneCount,
-            reversePrimerLaneCount: precomputedPrimers.reverseLaneCount,
-            alignmentLaneCount: activeAlignments.length,
-          }
-        ),
-      [
+    const { rowMetrics, getRowLayoutTable } = useSequenceLayout(
+      {
         seqLength,
         tracks,
-        enzymePillPositions.length,
-        cdsIntervals.length,
-        packedFeatures.laneCount,
-        precomputedPrimers.forwardLaneCount,
-        precomputedPrimers.reverseLaneCount,
-        activeAlignments.length,
-      ]
-    );
-
-    const getBasesPerRow = useCallback(
-      (viewportWidth: number): number => {
-        if (basesPerRowProp && basesPerRowProp >= 10) {
-          return Math.round(basesPerRowProp / 10) * 10;
-        }
-        return computeBasesPerRow(
-          viewportWidth,
-          rowMetrics.charWidth,
-          rowMetrics.gutterWidth,
-          28,
-          rowMetrics.groupSize,
-          rowMetrics.groupGapPx
-        );
+        enzymePillPositions,
+        cdsIntervals,
+        packedFeatures,
+        precomputedPrimers,
+        activeAlignments,
       },
-      [basesPerRowProp, rowMetrics]
+      basesPerRowProp,
     );
-
-    const layoutTableCacheRef = useRef<{
-      basesPerRow: number;
-      seqLength: number;
-      adaptive: boolean;
-      rowMetrics: RowLayoutMetrics;
-      enzymePillPositions: readonly number[];
-      cdsIntervals: readonly CdsInterval[];
-      packedFeatures: typeof packedFeatures;
-      precomputedPrimers: typeof precomputedPrimers;
-      activeAlignments: readonly AlignmentRecord[];
-      table: RowLayoutTable;
-    } | null>(null);
 
     const propsRef = useRef({
       construct,
@@ -1330,68 +895,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
       onContextMenuCanvas,
     };
 
-    const getRowLayoutTable = useCallback(
-      (viewportWidth: number): RowLayoutTable => {
-        const p = propsRef.current;
-        const basesPerRow = getBasesPerRow(viewportWidth);
-        const adaptive = p.tracks.adaptiveRowHeight !== false;
-        const cached = layoutTableCacheRef.current;
-        if (
-          cached &&
-          cached.basesPerRow === basesPerRow &&
-          cached.seqLength === p.seqLength &&
-          cached.adaptive === adaptive &&
-          cached.rowMetrics === p.rowMetrics &&
-          cached.enzymePillPositions === p.enzymePillPositions &&
-          cached.cdsIntervals === p.cdsIntervals &&
-          cached.packedFeatures === p.packedFeatures &&
-          cached.precomputedPrimers === p.precomputedPrimers &&
-          cached.activeAlignments === p.activeAlignments
-        ) {
-          return cached.table;
-        }
-        const table = buildRowLayoutTable({
-          seqLength: p.seqLength,
-          basesPerRow,
-          adaptive,
-          config: {
-            seqLength: p.seqLength,
-            indices: p.tracks.indices,
-            complement: p.tracks.complement,
-            translationMode: p.tracks.translation,
-            features: p.tracks.features,
-            enzymes: p.tracks.enzymes,
-            primers: p.tracks.primers,
-            alignments: p.tracks.alignments,
-            groupBases: p.tracks.groupBases,
-          },
-          enzymePillPositions: p.enzymePillPositions,
-          cdsIntervals: p.cdsIntervals,
-          packedFeatureItems: p.packedFeatures.items,
-          packedFeatureGlobalLaneCount: p.packedFeatures.laneCount,
-          primerItems: p.precomputedPrimers.items,
-          forwardPrimerGlobalLaneCount: p.precomputedPrimers.forwardLaneCount,
-          reversePrimerGlobalLaneCount: p.precomputedPrimers.reverseLaneCount,
-          activeAlignments: p.activeAlignments,
-        });
-        layoutTableCacheRef.current = {
-          basesPerRow,
-          seqLength: p.seqLength,
-          adaptive,
-          rowMetrics: p.rowMetrics,
-          enzymePillPositions: p.enzymePillPositions,
-          cdsIntervals: p.cdsIntervals,
-          packedFeatures: p.packedFeatures,
-          precomputedPrimers: p.precomputedPrimers,
-          activeAlignments: p.activeAlignments,
-          table,
-        };
-        return table;
-      },
-      [getBasesPerRow]
-    );
-
-    // Frame-coalesced selection sync during drag + immediate commit on release (M4)
     const emitThrottledSelection = useCallback((sel: SequenceSelection | null, immediate = false) => {
       if (immediate) {
         if (selectionEmitRafRef.current !== null) {
@@ -1416,82 +919,36 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
     }, []);
 
     const pointToBp = useCallback(
-      (x: number, y: number): number => {
-        const { width } = getLogicalSize();
-        const table = getRowLayoutTable(width);
-        const m = table.baseMetrics;
-        const basesPerRow = table.basesPerRow;
-        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
-        const col = pixelXToCol(
+      (x: number, y: number) =>
+        hitTest.pointToBp(
+          getRowLayoutTable(getLogicalSize().width),
+          propsRef.current.seqLength,
           x,
-          m.gutterWidth,
-          m.charWidth,
-          basesPerRow,
-          m.groupSize,
-          m.groupGapPx
-        );
-        return rowColToBp(row, col, basesPerRow, propsRef.current.seqLength);
-      },
+          y + scrollRef.current.scrollTop,
+        ),
       [getLogicalSize, getRowLayoutTable]
     );
 
     const pointToCaretBp = useCallback(
-      (x: number, y: number): number => {
-        const len = propsRef.current.seqLength;
-        if (len <= 0) return 0;
-        const { width } = getLogicalSize();
-        const table = getRowLayoutTable(width);
-        const m = table.baseMetrics;
-        const basesPerRow = table.basesPerRow;
-        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
-        const rowStart = row * basesPerRow;
-        if (rowStart >= len) return len;
-        const rowLen = Math.min(basesPerRow, len - rowStart);
-        const lastRightX =
-          colToPixelX(rowLen - 1, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx) +
-          m.charWidth;
-        if (x >= lastRightX - m.charWidth * 0.5) {
-          return rowStart + rowLen;
-        }
-        const col = pixelXToCol(
+      (x: number, y: number) =>
+        hitTest.pointToCaretBp(
+          getRowLayoutTable(getLogicalSize().width),
+          propsRef.current.seqLength,
           x,
-          m.gutterWidth,
-          m.charWidth,
-          basesPerRow,
-          m.groupSize,
-          m.groupGapPx
-        );
-        const baseX = colToPixelX(col, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx);
-        const offset = x >= baseX + m.charWidth * 0.5 ? col + 1 : col;
-        return Math.max(0, Math.min(len, rowStart + Math.min(rowLen, offset)));
-      },
+          y + scrollRef.current.scrollTop,
+        ),
       [getLogicalSize, getRowLayoutTable]
     );
 
     const pointToDragBoundary = useCallback(
-      (x: number, y: number, anchorBoundary: number): number => {
-        const len = propsRef.current.seqLength;
-        if (len <= 0) return 0;
-        const { width } = getLogicalSize();
-        const table = getRowLayoutTable(width);
-        const m = table.baseMetrics;
-        const basesPerRow = table.basesPerRow;
-        const row = findRowAtY(table.offsets, y + scrollRef.current.scrollTop);
-        const rowStart = row * basesPerRow;
-        if (rowStart >= len) return len;
-        const rowLen = Math.min(basesPerRow, len - rowStart);
-        return pixelXToFullCoverBoundary(
+      (x: number, y: number, anchorBoundary: number) =>
+        hitTest.pointToDragBoundary(
+          getRowLayoutTable(getLogicalSize().width),
+          propsRef.current.seqLength,
           x,
-          rowStart,
-          rowLen,
+          y + scrollRef.current.scrollTop,
           anchorBoundary,
-          m.gutterWidth,
-          m.charWidth,
-          basesPerRow,
-          m.groupSize,
-          m.groupGapPx
-        );
-      },
+        ),
       [getLogicalSize, getRowLayoutTable]
     );
 
@@ -1549,7 +1006,6 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const table = getRowLayoutTable(width);
         const m = table.baseMetrics;
         const basesPerRow = table.basesPerRow;
-        const totalRows = table.totalRows;
         const totalHeight = table.totalHeight;
         const maxScroll = Math.max(0, totalHeight - height);
 
@@ -1827,7 +1283,32 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
         const bpToRowX = (col: number) =>
           colToPixelX(col, m.gutterWidth, m.charWidth, m.groupSize, m.groupGapPx);
 
-        const codonFont = `600 ${p.tracks.aminoAcidFormat === "3-letter" ? 10.5 : 10.5}px ${t.fontMono}`;
+        const codonFont = `600 10.5px ${t.fontMono}`;
+
+        const frame: SequenceFrame = {
+          ctx,
+          p,
+          table,
+          width,
+          dpr,
+          hover,
+          selIntervals,
+          searchIntervals,
+          stagedIntervals,
+          selStartBp,
+          selEndBp,
+          codonFont,
+          bpToRowX,
+          hasSelection: Boolean(sel),
+          drag: dragRef.current,
+          hoveredHandle: hoveredSelectionHandleRef.current,
+          caretVisible: caretBlinkVisibleRef.current,
+          featureHits,
+          enzymeHits,
+          primerHits,
+          codonHits,
+          selectionHandleHits,
+        };
 
         // Render ONLY the visible virtual rows!
         for (let row = metrics.startRow; row <= metrics.endRow; row++) {
@@ -1887,1411 +1368,15 @@ export const SequenceCanvas = forwardRef<SequenceCanvasHandle, SequenceCanvasPro
             );
           }
 
-          // 0b. SnapGene/Benchling-style full-row high-contrast selection highlight band
-          // Drawn behind rulers, enzymes, primers, DNA, AA translation, features, and reads
-          if (selIntervals.length > 0) {
-            const bandTop = rowTop + 2;
-            const bandH = Math.max(20, rm.rowHeight - 4);
-            const bandFill =
-              t.mode === "dark"
-                ? "rgba(251, 191, 36, 0.22)"
-                : "rgba(251, 191, 36, 0.34)";
-            const bandEdge =
-              t.mode === "dark"
-                ? "rgba(251, 191, 36, 0.45)"
-                : "rgba(217, 119, 6, 0.45)";
-            for (const [is, ie] of selIntervals) {
-              const os = Math.max(rowStartBp, is);
-              const oe = Math.min(rowEndBp, ie);
-              if (oe <= os) continue;
-              const x1 = bpToRowX(os - rowStartBp);
-              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth;
-              ctx.fillStyle = bandFill;
-              ctx.fillRect(x1, bandTop, x2 - x1, bandH);
-              ctx.fillStyle = bandEdge;
-              ctx.fillRect(x1, bandTop, x2 - x1, 1.5);
-            }
-          }
-
-          // 1. Coordinate ruler ticks every 10 bp
-          if (p.tracks.indices) {
-            ctx.font = `400 10.5px ${t.fontMono}`;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "bottom";
-            ctx.fillStyle = t.textMuted;
-            ctx.strokeStyle = t.ringTick;
-            ctx.lineWidth = 1;
-            ctx.beginPath();
-            for (let col = 0; col < rowLen; col += 10) {
-              const x = bpToRowX(col);
-              ctx.fillText(String(rowStartBp + col + 1), x, rowTop + rm.rulerY + 12);
-              const tx = snapHairline(x, dpr);
-              ctx.moveTo(tx, rowTop + rm.rulerY + 13);
-              ctx.lineTo(tx, rowTop + rm.rulerY + 16);
-            }
-            ctx.stroke();
-          }
-
-          // 1b. Search match highlights across bases in this row
-          if (searchIntervals.length > 0) {
-            const bandTop = rowTop + rm.topStrandY - 1;
-            const bandH = p.tracks.complement ? 36 : 19;
-            for (const sh of searchIntervals) {
-              const os = Math.max(rowStartBp, sh.start);
-              const oe = Math.min(rowEndBp, sh.end);
-              if (oe <= os) continue;
-              const x1 = bpToRowX(os - rowStartBp);
-              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth;
-              ctx.fillStyle =
-                t.mode === "dark"
-                  ? sh.active
-                    ? "rgba(245, 158, 11, 0.34)"
-                    : "rgba(245, 158, 11, 0.22)"
-                  : sh.active
-                    ? "rgba(245, 158, 11, 0.38)"
-                    : "rgba(245, 158, 11, 0.26)";
-              ctx.fillRect(x1, bandTop, x2 - x1, bandH);
-              ctx.fillStyle = "#F59E0B";
-              ctx.fillRect(x1, bandTop + bandH - 1.5, x2 - x1, 1.5);
-            }
-          }
-
-          // 2b. Inline staged-edit background tint (emerald/amber box for insert/replace, rose tint for delete)
-          if (stagedIntervals.length > 0 && p.stagedEdit) {
-            const bandTop = rowTop + rm.topStrandY - 2;
-            const bandH = p.tracks.complement ? 38 : 21;
-            const mode = p.stagedEdit.mode;
-            const fillColor =
-              mode === "delete"
-                ? t.mode === "dark"
-                  ? "rgba(244, 63, 94, 0.18)"
-                  : "rgba(244, 63, 94, 0.12)"
-                : mode === "replace"
-                  ? t.mode === "dark"
-                    ? "rgba(245, 158, 11, 0.20)"
-                    : "rgba(245, 158, 11, 0.14)"
-                  : t.mode === "dark"
-                    ? "rgba(16, 185, 129, 0.20)"
-                    : "rgba(16, 185, 129, 0.14)";
-            for (const [is, ie] of stagedIntervals) {
-              const os = Math.max(rowStartBp, is);
-              const oe = Math.min(rowEndBp, ie);
-              if (oe <= os) continue;
-              const x1 = bpToRowX(os - rowStartBp) - 1;
-              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth + 1;
-              traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
-              ctx.fillStyle = fillColor;
-              ctx.fill();
-            }
-          }
-
-          // 3. Hover column crosshair highlight
-          if (hover && hover.bp >= rowStartBp && hover.bp < rowEndBp) {
-            const hx = bpToRowX(hover.bp - rowStartBp);
-            ctx.fillStyle =
-              t.mode === "dark" ? "rgba(255, 255, 255, 0.06)" : "rgba(15, 23, 42, 0.05)";
-            ctx.fillRect(
-              hx,
-              rowTop + rm.topStrandY - 1,
-              m.charWidth,
-              p.tracks.complement ? 36 : 19
-            );
-          }
-
-          // 4. Top Strand (5' -> 3') & Bottom Strand (3' -> 5') in crisp 13px monospace
-          // Supports per-base (A/T/C/G), monochrome, and assembly-fragment provenance coloring
-          // with precomputed complement colors — zero per-frame withAlpha() allocations!
-          ctx.font = `600 13px ${t.fontMono}`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          const topBaseMidY = rowTop + rm.topStrandY + 9.5;
-          const botBaseMidY = rowTop + rm.bottomStrandY + 8.5;
-          const useFragmentColors =
-            p.tracks.baseColorScheme === "fragment" && p.fragmentColorSpans.length > 0;
-          const useMonochrome = p.tracks.baseColorScheme === "monochrome";
-
-          // First pass: variant background cells + top strand bases
-          let topSpanIdx = 0;
-          if (useFragmentColors) {
-            while (
-              topSpanIdx < p.fragmentColorSpans.length &&
-              p.fragmentColorSpans[topSpanIdx].end <= rowStartBp
-            ) {
-              topSpanIdx++;
-            }
-          }
-          for (let col = 0; col < rowLen; col++) {
-            const bp = rowStartBp + col;
-            const base = p.seq[bp].toUpperCase();
-            const cx = bpToRowX(col) + m.charWidth / 2;
-
-            const variant = p.tracks.alignments ? p.variantByPos.get(bp) : undefined;
-            if (variant) {
-              ctx.fillStyle = withAlpha(t.verificationErr, 0.25);
-              ctx.fillRect(cx - m.charWidth / 2, rowTop + rm.topStrandY, m.charWidth, 18);
-            }
-
-            if (useMonochrome) {
-              ctx.fillStyle = t.textPrimary;
-            } else if (useFragmentColors) {
-              while (
-                topSpanIdx < p.fragmentColorSpans.length &&
-                p.fragmentColorSpans[topSpanIdx].end <= bp
-              ) {
-                topSpanIdx++;
-              }
-              const sp = p.fragmentColorSpans[topSpanIdx];
-              ctx.fillStyle =
-                sp && bp >= sp.start && bp < sp.end
-                  ? sp.topColor
-                  : t.bases[base as keyof typeof t.bases] ?? t.bases.N;
-            } else {
-              ctx.fillStyle = t.bases[base as keyof typeof t.bases] ?? t.bases.N;
-            }
-            ctx.fillText(base, cx, topBaseMidY);
-          }
-
-          // Second pass: complement strand (clean precomputed colors, no fillStyle ping-pong)
-          if (p.tracks.complement) {
-            ctx.font = `500 13px ${t.fontMono}`;
-            let botSpanIdx = 0;
-            if (useFragmentColors) {
-              while (
-                botSpanIdx < p.fragmentColorSpans.length &&
-                p.fragmentColorSpans[botSpanIdx].end <= rowStartBp
-              ) {
-                botSpanIdx++;
-              }
-            } else if (useMonochrome) {
-              ctx.fillStyle = p.monoComplementColor;
-            }
-            for (let col = 0; col < rowLen; col++) {
-              const bp = rowStartBp + col;
-              const comp = complementBase(p.seq[bp]);
-              const cx = bpToRowX(col) + m.charWidth / 2;
-              if (useFragmentColors) {
-                while (
-                  botSpanIdx < p.fragmentColorSpans.length &&
-                  p.fragmentColorSpans[botSpanIdx].end <= bp
-                ) {
-                  botSpanIdx++;
-                }
-                const sp = p.fragmentColorSpans[botSpanIdx];
-                ctx.fillStyle =
-                  sp && bp >= sp.start && bp < sp.end
-                    ? sp.bottomColor
-                    : t.basesComplement[comp as keyof typeof t.basesComplement] ??
-                      t.basesComplement.N;
-              } else if (!useMonochrome) {
-                ctx.fillStyle =
-                  t.basesComplement[comp as keyof typeof t.basesComplement] ??
-                  t.basesComplement.N;
-              }
-              ctx.fillText(comp, cx, botBaseMidY);
-            }
-          }
-
-          // 4b. Inline staged-edit foreground frame (crisp box for insert/replace, horizontal strikethrough for delete)
-          if (stagedIntervals.length > 0 && p.stagedEdit) {
-            const bandTop = rowTop + rm.topStrandY - 2;
-            const bandH = p.tracks.complement ? 38 : 21;
-            const mode = p.stagedEdit.mode;
-            ctx.save();
-            for (const [is, ie] of stagedIntervals) {
-              const os = Math.max(rowStartBp, is);
-              const oe = Math.min(rowEndBp, ie);
-              if (oe <= os) continue;
-              const x1 = bpToRowX(os - rowStartBp) - 1;
-              const x2 = bpToRowX(oe - rowStartBp - 1) + m.charWidth + 1;
-
-              if (mode === "delete") {
-                const delStroke = t.mode === "dark" ? "#FB7185" : "#E11D48";
-                // Subtle dashed rose outline around targeted span
-                traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
-                ctx.strokeStyle = withAlpha(delStroke, 0.7);
-                ctx.lineWidth = 1;
-                ctx.setLineDash([3, 2]);
-                ctx.stroke();
-                ctx.setLineDash([]);
-
-                // Crisp horizontal strikethrough through top & complement strand bases
-                ctx.strokeStyle = delStroke;
-                ctx.lineWidth = 1.75;
-                ctx.beginPath();
-                const topStrikeY = snapHairline(topBaseMidY, dpr);
-                ctx.moveTo(x1 + 1, topStrikeY);
-                ctx.lineTo(x2 - 1, topStrikeY);
-                if (p.tracks.complement) {
-                  const botStrikeY = snapHairline(botBaseMidY, dpr);
-                  ctx.moveTo(x1 + 1, botStrikeY);
-                  ctx.lineTo(x2 - 1, botStrikeY);
-                }
-                ctx.stroke();
-              } else {
-                const boxStroke =
-                  mode === "replace"
-                    ? t.mode === "dark"
-                      ? "#FBBF24"
-                      : "#D97706"
-                    : t.mode === "dark"
-                      ? "#34D399"
-                      : "#059669";
-                traceRoundedRect(ctx, x1, bandTop, x2 - x1, bandH, 4);
-                ctx.strokeStyle = boxStroke;
-                ctx.lineWidth = 1.6;
-                ctx.stroke();
-              }
-            }
-            ctx.restore();
-          }
-
-          // 5. Restriction Enzyme Cleavage Glyphs (binary-searched + row-wrapping split brackets + deduplicated pills!)
-          if (p.tracks.enzymes && p.indexedCutSites.length > 0) {
-            const placedPills: Array<{ x1: number; x2: number; y: number }> = [];
-            const rowFwdPrimerBounds: Array<{ x1: number; x2: number; topY: number }> = [];
-            if (rm.forwardPrimerLaneCount > 0 && rm.enzymeHeight > 0) {
-              const rowFwdLaneMap = table.rowForwardPrimerLaneMaps[row];
-              for (const item of p.precomputedPrimers.items) {
-                if (item.strand !== 1) continue;
-                if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
-                const lane = rowFwdLaneMap ? rowFwdLaneMap.get(item.lane) : item.lane;
-                if (lane === undefined || lane >= rm.forwardPrimerLaneCount) continue;
-                const psCol = Math.max(0, item.start - rowStartBp);
-                const peCol = Math.min(rowLen, item.end - rowStartBp);
-                let fx1 = bpToRowX(psCol);
-                let fx2 = bpToRowX(Math.max(psCol, peCol - 1)) + m.charWidth;
-                if (item.tailLength > 0 && item.isStartSegment && item.start >= rowStartBp) {
-                  fx1 = Math.max(m.gutterWidth, fx1 - item.tailLength * m.charWidth - 10);
-                }
-                if (item.threePrimeTailLength > 0 && item.isEndSegment && item.end <= rowEndBp) {
-                  fx2 = Math.min(width - 16, fx2 + item.threePrimeTailLength * m.charWidth + 10);
-                }
-                const titlePadW = (item.primer.name.length + 4) * 6.5;
-                fx2 = Math.max(fx2, fx1 + titlePadW);
-                const laneTop = rowTop + rm.forwardPrimerY + lane * rm.primerLaneH;
-                rowFwdPrimerBounds.push({ x1: fx1 - 4, x2: fx2 + 4, topY: laneTop });
-              }
-            }
-            const defaultPillY = rowTop + rm.topStrandY - 21;
-            const resolvePillY = (x1: number, x2: number) => {
-              let y = defaultPillY;
-              for (const fp of rowFwdPrimerBounds) {
-                if (x2 > fp.x1 && x1 < fp.x2) {
-                  y = Math.min(y, Math.max(rowTop + rm.enzymeY + 2, fp.topY - 20));
-                }
-              }
-              return y;
-            };
-            const startIdx = lowerBoundCutSites(p.indexedCutSites, rowStartBp);
-            for (let idx = startIdx; idx < p.indexedCutSites.length; idx++) {
-              const entry = p.indexedCutSites[idx];
-              if (entry.minPos > rowEndBp) break;
-              if (entry.maxPos < rowStartBp) continue;
-
-              const site = entry.site;
-              const isUnique = (site.totalCutsForEnzyme ?? 1) === 1;
-              const isBlocked = site.methylationBlocked;
-              const isHovered =
-                hover?.site?.enzymeName === site.enzymeName &&
-                hover?.site?.topCut === site.topCut;
-              const strokeColor = isBlocked
-                ? t.enzymeBlocked
-                : isHovered
-                  ? t.selectionStroke
-                  : isUnique
-                    ? t.selectionStroke
-                    : t.enzymeMulti;
-
-              // Subtle recognition motif box tint (clamped to this row & segment!)
-              const recOverlapStart = Math.max(rowStartBp, entry.segStart);
-              const recOverlapEnd = Math.min(rowEndBp, entry.segEnd);
-              const sCol = Math.max(0, recOverlapStart - rowStartBp);
-              const eCol = Math.min(rowLen, recOverlapEnd - rowStartBp);
-              const recX1 = bpToRowX(sCol);
-              const recX2 =
-                eCol > sCol ? bpToRowX(eCol - 1) + m.charWidth : recX1 + m.charWidth;
-
-              if (recOverlapEnd > recOverlapStart) {
-                ctx.fillStyle = withAlpha(
-                  strokeColor,
-                  isHovered ? 0.24 : t.mode === "dark" ? 0.14 : 0.1
-                );
-                ctx.fillRect(
-                  recX1,
-                  rowTop + rm.topStrandY,
-                  recX2 - recX1,
-                  p.tracks.complement ? 35 : 18
-                );
-              }
-
-              // Staggered top/bottom cleavage bracket (supports BOTH same-row AND row/origin-wrapping cut sites!)
-              const topInSegment =
-                site.topCut >= entry.segStart &&
-                (site.topCut < entry.segEnd ||
-                  (site.topCut === entry.segEnd && entry.segEnd === p.seqLength));
-              const botInSegment =
-                site.bottomCut >= entry.segStart &&
-                (site.bottomCut < entry.segEnd ||
-                  (site.bottomCut === entry.segEnd && entry.segEnd === p.seqLength));
-              const topInRow =
-                topInSegment &&
-                site.topCut >= rowStartBp &&
-                (site.topCut < rowEndBp ||
-                  (site.topCut === rowEndBp && rowEndBp === p.seqLength));
-              const botInRow =
-                botInSegment &&
-                site.bottomCut >= rowStartBp &&
-                (site.bottomCut < rowEndBp ||
-                  (site.bottomCut === rowEndBp && rowEndBp === p.seqLength));
-
-              if (topInRow || botInRow) {
-                const rowLeftX = bpToRowX(0);
-                const rowRightX = bpToRowX(rowLen - 1) + m.charWidth;
-                const cutPosToX = (bpPos: number) => {
-                  const col = bpPos - rowStartBp;
-                  return col < rowLen ? bpToRowX(col) : rowRightX;
-                };
-                const yTop = rowTop + rm.topStrandY - 2;
-                const yMid = rowTop + rm.topStrandY + 18;
-                const yBot = p.tracks.complement ? rowTop + rm.bottomStrandY + 17 : yMid + 4;
-
-                ctx.save();
-                ctx.strokeStyle = strokeColor;
-                ctx.lineWidth = isHovered ? 2.2 : isUnique ? 1.8 : 1.25;
-                if (isBlocked) ctx.setLineDash([2, 2]);
-
-                if (topInRow && botInRow) {
-                  const topCutX = cutPosToX(site.topCut);
-                  const botCutX = cutPosToX(site.bottomCut);
-                  ctx.beginPath();
-                  ctx.moveTo(topCutX, yTop);
-                  ctx.lineTo(topCutX, yMid);
-                  ctx.lineTo(botCutX, yMid);
-                  ctx.lineTo(botCutX, yBot);
-                  ctx.stroke();
-
-                  ctx.setLineDash([]);
-                  ctx.fillStyle = strokeColor;
-                  ctx.beginPath();
-                  ctx.moveTo(topCutX, yTop + 4);
-                  ctx.lineTo(topCutX - 3, yTop - 1);
-                  ctx.lineTo(topCutX + 3, yTop - 1);
-                  ctx.closePath();
-                  ctx.fill();
-                  if (p.tracks.complement) {
-                    ctx.beginPath();
-                    ctx.moveTo(botCutX, yBot - 4);
-                    ctx.lineTo(botCutX - 3, yBot + 1);
-                    ctx.lineTo(botCutX + 3, yBot + 1);
-                    ctx.closePath();
-                    ctx.fill();
-                  }
-                } else if (topInRow) {
-                  // Top cut on this row, bottom cut wraps to next (or previous) row / origin
-                  const topCutX = cutPosToX(site.topCut);
-                  const goesRight = entry.wrapsOrigin
-                    ? site.bottomCut < site.topCut
-                    : site.bottomCut > site.topCut;
-                  const edgeX = goesRight ? rowRightX : rowLeftX;
-                  ctx.beginPath();
-                  ctx.moveTo(topCutX, yTop);
-                  ctx.lineTo(topCutX, yMid);
-                  ctx.lineTo(edgeX, yMid);
-                  ctx.stroke();
-
-                  ctx.setLineDash([]);
-                  ctx.fillStyle = strokeColor;
-                  ctx.beginPath();
-                  ctx.moveTo(topCutX, yTop + 4);
-                  ctx.lineTo(topCutX - 3, yTop - 1);
-                  ctx.lineTo(topCutX + 3, yTop - 1);
-                  ctx.closePath();
-                  ctx.fill();
-                } else if (botInRow) {
-                  // Bottom cut on this row, top cut came from previous (or next) row / origin
-                  const botCutX = cutPosToX(site.bottomCut);
-                  const comesFromLeft = entry.wrapsOrigin
-                    ? site.bottomCut < site.topCut
-                    : site.bottomCut > site.topCut;
-                  const edgeX = comesFromLeft ? rowLeftX : rowRightX;
-                  ctx.beginPath();
-                  ctx.moveTo(edgeX, yMid);
-                  ctx.lineTo(botCutX, yMid);
-                  ctx.lineTo(botCutX, yBot);
-                  ctx.stroke();
-
-                  if (p.tracks.complement) {
-                    ctx.setLineDash([]);
-                    ctx.fillStyle = strokeColor;
-                    ctx.beginPath();
-                    ctx.moveTo(botCutX, yBot - 4);
-                    ctx.lineTo(botCutX - 3, yBot + 1);
-                    ctx.lineTo(botCutX + 3, yBot + 1);
-                    ctx.closePath();
-                    ctx.fill();
-                  }
-                }
-                ctx.restore();
-              }
-
-              // Draw enzyme label pill ONLY on the row where recognitionStart sits (zero duplicate pills!)
-              const isPillRow =
-                entry.showPill &&
-                site.recognitionStart >= rowStartBp &&
-                site.recognitionStart < rowEndBp;
-              if (isPillRow && rm.enzymeHeight > 0) {
-                const label = isBlocked ? `${site.enzymeName}*` : site.enzymeName;
-                ctx.font = `${isUnique ? 600 : 500} 10.5px ${t.fontMono}`;
-                const pillW = ctx.measureText(label).width + 10;
-                let pillX = Math.max(m.gutterWidth, recX1);
-                let pillY = resolvePillY(pillX, pillX + pillW);
-                for (let iter = 0; iter < 6; iter++) {
-                  let bumped = false;
-                  for (const prev of placedPills) {
-                    if (
-                      Math.abs(prev.y - pillY) < 16 &&
-                      pillX < prev.x2 + 4 &&
-                      pillX + pillW > prev.x1
-                    ) {
-                      pillX = prev.x2 + 4;
-                      bumped = true;
-                    }
-                  }
-                  const nextY = resolvePillY(pillX, pillX + pillW);
-                  if (nextY !== pillY) {
-                    pillY = nextY;
-                    bumped = true;
-                  }
-                  if (!bumped) break;
-                }
-
-                if (pillX + pillW <= width - 16) {
-                  // Subtle vertical dotted stem when lifted above a forward primer
-                  if (pillY + 16 < rowTop + rm.topStrandY - 7) {
-                    const rowRightX = bpToRowX(rowLen - 1) + m.charWidth;
-                    const cutAnchorX = topInRow
-                      ? site.topCut - rowStartBp < rowLen
-                        ? bpToRowX(site.topCut - rowStartBp)
-                        : rowRightX
-                      : recX1 + Math.min(m.charWidth * 0.5, (recX2 - recX1) * 0.5);
-                    const stemX = snapHairline(
-                      Math.max(pillX + 3, Math.min(pillX + pillW - 3, cutAnchorX)),
-                      dpr,
-                    );
-                    ctx.save();
-                    ctx.strokeStyle = withAlpha(strokeColor, isHovered ? 0.85 : 0.42);
-                    ctx.lineWidth = isHovered ? 1.4 : 1;
-                    ctx.setLineDash([2, 2]);
-                    ctx.beginPath();
-                    ctx.moveTo(stemX, pillY + 16);
-                    ctx.lineTo(stemX, rowTop + rm.topStrandY - 3);
-                    ctx.stroke();
-                    ctx.restore();
-                  }
-
-                  traceRoundedRect(ctx, pillX, pillY, pillW, 16, 4);
-                  ctx.fillStyle = withAlpha(
-                    strokeColor,
-                    isHovered ? 0.3 : t.mode === "dark" ? 0.18 : 0.12
-                  );
-                  ctx.fill();
-                  ctx.strokeStyle = withAlpha(strokeColor, isHovered ? 0.95 : 0.55);
-                  ctx.lineWidth = isHovered ? 1.3 : 0.9;
-                  ctx.stroke();
-
-                  ctx.fillStyle = isBlocked
-                    ? t.enzymeBlocked
-                    : isUnique
-                      ? t.enzymeUnique
-                      : t.enzymeMulti;
-                  ctx.textAlign = "left";
-                  ctx.textBaseline = "middle";
-                  ctx.fillText(label, pillX + 5, pillY + 8);
-                  placedPills.push({ x1: pillX, x2: pillX + pillW, y: pillY });
-
-                  enzymeHits.push({
-                    id: `${site.enzymeName}@${site.topCut}`,
-                    x: pillX,
-                    y: pillY,
-                    width: pillW,
-                    height: 16,
-                    data: site,
-                  });
-                }
-              }
-            }
-          }
-
-          // 6. Amino Acid Translation Track (hoisted ctx.font + row-wrapped codon support!)
-          if (rm.translationLaneCount > 0) {
-            ctx.font = codonFont;
-            ctx.textAlign = "center";
-            ctx.textBaseline = "middle";
-
-            const drawCodonBox = (
-              startBp: number,
-              codonStr: string,
-              laneIndex: number,
-              codonIndex: number,
-              reverse: boolean,
-              precomputedAa?: ReturnType<typeof translateCodon>
-            ) => {
-              const rawC0 = startBp - rowStartBp;
-              const rawC2 = rawC0 + 2;
-              if (rawC2 < 0 || rawC0 >= rowLen) return;
-              const c0 = Math.max(0, rawC0);
-              const c2 = Math.min(rowLen - 1, rawC2);
-              const basesInThisRow = c2 - c0 + 1;
-
-              const x1 = bpToRowX(c0) + 0.5;
-              const x2 = bpToRowX(c2) + m.charWidth - 0.5;
-              const boxW = Math.max(m.charWidth, x2 - x1);
-              const y = rowTop + rm.translationY + laneIndex * rm.translationLaneH;
-              const h = rm.translationLaneH - 2;
-
-              const aa =
-                precomputedAa ?? translateCodon(reverse ? reverseComplement(codonStr) : codonStr);
-              const bg = aa.isStart
-                ? t.codonStartBg
-                : aa.isStop
-                  ? t.codonStopBg
-                  : codonIndex % 2 === 0
-                    ? t.codonBgEven
-                    : t.codonBgOdd;
-              const fg = aa.isStart
-                ? t.codonStartText
-                : aa.isStop
-                  ? t.codonStopText
-                  : t.codonText;
-
-              traceRoundedRect(ctx, x1, y, boxW, h, 3);
-              ctx.fillStyle = bg;
-              ctx.fill();
-
-              const codonStart = Math.max(0, startBp);
-              const codonEnd = Math.min(p.seqLength, startBp + 3);
-              if (codonEnd > codonStart) {
-                codonHits.push({
-                  id: `codon-${laneIndex}-${codonStart}`,
-                  x: x1,
-                  y,
-                  width: boxW,
-                  height: h,
-                  data: {
-                    startBp: codonStart,
-                    endBp: codonEnd,
-                    phase: ((codonStart % 3) + 3) % 3,
-                    laneIndex,
-                  },
-                });
-              }
-
-              // Render AA glyph on whichever row holds >= 2 bases of the codon (no duplicates, no missing wrapped codons!)
-              if (basesInThisRow >= 2) {
-                ctx.fillStyle = fg;
-                const text =
-                  p.tracks.aminoAcidFormat === "3-letter" && basesInThisRow === 3
-                    ? aa.three
-                    : aa.one;
-                ctx.fillText(text, x1 + boxW / 2, y + h / 2 + 0.5);
-              }
-            };
-
-            if (p.tracks.translation === "cds") {
-              const rowCodons = computeCdsRowCodons(
-                p.cdsIntervals,
-                p.seq,
-                p.seqLength,
-                rowStartBp,
-                rowEndBp,
-              );
-              for (const c of rowCodons) {
-                drawCodonBox(c.startBp, c.codonStr, 0, c.codonIndex, c.reverse, c.aminoAcid);
-              }
-            } else {
-              const frames =
-                p.tracks.translation === "frames_6"
-                  ? [
-                      { offset: 0, rev: false, label: "+1" },
-                      { offset: 1, rev: false, label: "+2" },
-                      { offset: 2, rev: false, label: "+3" },
-                      { offset: 0, rev: true, label: "-1" },
-                      { offset: 1, rev: true, label: "-2" },
-                      { offset: 2, rev: true, label: "-3" },
-                    ]
-                  : [
-                      { offset: 0, rev: false, label: "+1" },
-                      { offset: 1, rev: false, label: "+2" },
-                      { offset: 2, rev: false, label: "+3" },
-                    ];
-
-              frames.forEach((fr, laneIdx) => {
-                ctx.font = `500 10.5px ${t.fontMono}`;
-                ctx.fillStyle = t.textMuted;
-                ctx.textAlign = "right";
-                ctx.fillText(
-                  fr.label,
-                  m.gutterWidth - 16,
-                  rowTop + rm.translationY + laneIdx * rm.translationLaneH + rm.translationLaneH / 2
-                );
-
-                ctx.font = codonFont;
-                ctx.textAlign = "center";
-                // For reverse strand frames (-1/-2/-3), anchor codons 5'->3' from seqLength backwards!
-                const phase = fr.rev
-                  ? (((p.seqLength - fr.offset) % 3) + 3) % 3
-                  : fr.offset;
-                const firstMod = (rowStartBp - phase) % 3;
-                const alignedStart =
-                  firstMod === 0 ? rowStartBp : rowStartBp + (3 - ((firstMod + 3) % 3));
-                const loopStart =
-                  alignedStart - 3 >= phase && alignedStart > rowStartBp
-                    ? alignedStart - 3
-                    : alignedStart;
-                for (let bp = loopStart; bp + 3 <= p.seqLength && bp < rowEndBp; bp += 3) {
-                  if (bp + 3 <= rowStartBp) continue;
-                  const idx = fr.rev
-                    ? Math.floor((p.seqLength - fr.offset - (bp + 3)) / 3)
-                    : Math.floor((bp - phase) / 3);
-                  drawCodonBox(bp, p.seq.slice(bp, bp + 3), laneIdx, idx, fr.rev);
-                }
-                if (
-                  p.construct.topology === "circular" &&
-                  phase > 0 &&
-                  p.seqLength >= 3
-                ) {
-                  const tailBases = 3 - phase;
-                  const originStart = p.seqLength - tailBases;
-                  const crossCodon = p.seq.slice(originStart) + p.seq.slice(0, phase);
-                  if (crossCodon.length === 3) {
-                    if (rowEndBp === p.seqLength && tailBases >= 2) {
-                      drawCodonBox(originStart, crossCodon, laneIdx, 0, fr.rev);
-                    } else if (rowStartBp === 0 && phase >= 2) {
-                      drawCodonBox(-tailBases, crossCodon, laneIdx, 0, fr.rev);
-                    }
-                  }
-                }
-              });
-            }
-          }
-
-          // 7. Feature Bars & Directional Arrows (with hover highlight + WCAG contrast text + ellipsis!)
-          if (rm.featureLaneCount > 0) {
-            const rowFeatLaneMap = table.rowFeatureLaneMaps[row];
-            for (const item of p.packedFeatures.items) {
-              if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
-              const lane = rowFeatLaneMap ? rowFeatLaneMap.get(item.lane) : item.lane;
-              if (lane === undefined || lane >= rm.featureLaneCount) continue;
-
-              const feat = item.data;
-              const sCol = Math.max(0, item.start - rowStartBp);
-              const eCol = Math.min(rowLen, item.end - rowStartBp);
-              const rawX1 = bpToRowX(sCol);
-              const rawX2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-              const rawW = rawX2 - rawX1;
-              // Crisp 0.5px boundary inset on true start/end edges so touching features on the same lane stay visually distinct
-              const insetLeft = item.start >= rowStartBp && rawW > 6 ? 0.5 : 0;
-              const insetRight = item.end <= rowEndBp && rawW > 6 ? 0.5 : 0;
-              const x1 = rawX1 + insetLeft;
-              const w = Math.max(4, rawW - insetLeft - insetRight);
-              const y = rowTop + rm.featureY + lane * rm.featureLaneH;
-              const h = rm.featureLaneH - 3;
-              const color = getFeatureColor(feat, t);
-              const isSelected = p.selectedFeatureId === feat.id;
-              const isHovered = hover?.feature?.id === feat.id;
-
-              const hasLeftTip = feat.strand === -1 && item.start >= rowStartBp;
-              const hasRightTip = feat.strand === 1 && item.end <= rowEndBp;
-              const head = Math.min(8, w * 0.35);
-
-              ctx.save();
-              ctx.beginPath();
-              if (hasRightTip) {
-                ctx.moveTo(x1, y);
-                ctx.lineTo(x1 + w - head, y);
-                ctx.lineTo(x1 + w, y + h / 2);
-                ctx.lineTo(x1 + w - head, y + h);
-                ctx.lineTo(x1, y + h);
-                ctx.closePath();
-              } else if (hasLeftTip) {
-                ctx.moveTo(x1 + head, y);
-                ctx.lineTo(x1 + w, y);
-                ctx.lineTo(x1 + w, y + h);
-                ctx.lineTo(x1 + head, y + h);
-                ctx.lineTo(x1, y + h / 2);
-                ctx.closePath();
-              } else {
-                traceRoundedRect(ctx, x1, y, w, h, 3);
-              }
-
-              ctx.fillStyle = withAlpha(
-                color,
-                isSelected ? 0.98 : isHovered ? 0.95 : t.mode === "dark" ? 0.84 : 0.9
-              );
-              ctx.fill();
-              if (isSelected || isHovered) {
-                ctx.strokeStyle = isSelected
-                  ? t.mode === "dark"
-                    ? "#FFFFFF"
-                    : "#0F172A"
-                  : t.hoverGlow;
-                ctx.lineWidth = isSelected ? 1.6 : 1.25;
-                ctx.stroke();
-              } else if (t.mode === "light" || getRelativeLuminance(color) < 0.05) {
-                ctx.strokeStyle = getFeatureDefaultStroke(color, t.mode);
-                ctx.lineWidth = 1;
-                ctx.stroke();
-              }
-
-              if (w >= 28) {
-                ctx.font = `600 10.5px ${t.fontSans}`;
-                ctx.fillStyle = getContrastTextColor(color);
-                ctx.textAlign = "left";
-                ctx.textBaseline = "middle";
-                const textStartX = x1 + (hasLeftTip ? head + 4 : 6);
-                const textBudget = Math.max(0, w - (hasLeftTip ? head : 0) - (hasRightTip ? head : 0) - 10);
-                if (textBudget >= 14) {
-                  ctx.fillText(
-                    truncateTextWithEllipsis(ctx, feat.label || feat.name, textBudget),
-                    textStartX,
-                    y + h / 2 + 0.5
-                  );
-                }
-              }
-              ctx.restore();
-
-              featureHits.push({ id: feat.id, x: x1, y, width: w, height: h, data: feat });
-            }
-          }
-
-          // 8. Lane-Packed Base-Aligned Primers (forward above sequence, reverse below with bottom title; elevated mismatches, 5'/3' overhang tails, secondary sites)
-          if (rm.forwardPrimerLaneCount > 0 || rm.primerLaneCount > 0) {
-            const leftBound = m.gutterWidth + 2;
-            const rightBound = width - 16;
-            const rowFwdLaneMap = table.rowForwardPrimerLaneMaps[row];
-            const rowRevLaneMap = table.rowReversePrimerLaneMaps[row];
-
-            const drawOverhangTail = (
-              bases: string,
-              anchorX: number,
-              dir: -1 | 1,
-              lineY: number,
-              baseY: number,
-              overhangColor: string,
-              dashedConnector: boolean,
-              isReverse: boolean
-            ): { minX: number; maxX: number; clippedAll: boolean } => {
-              if (!bases) return { minX: anchorX, maxX: anchorX, clippedAll: false };
-              const overhangBaseY = isReverse ? baseY + 5 : baseY - 5;
-              const overhangLineY = isReverse ? overhangBaseY - 6 : overhangBaseY + 6;
-              const riseDx = 5;
-              const startX = anchorX + dir * riseDx;
-              const availW = dir === -1 ? startX - leftBound : rightBound - startX;
-
-              ctx.save();
-              if (availW < 10) {
-                const stubX =
-                  dir === -1
-                    ? Math.max(m.gutterWidth - 2, anchorX - 3)
-                    : Math.min(rightBound, anchorX + 3);
-                ctx.strokeStyle = overhangColor;
-                ctx.lineWidth = 1.25;
-                if (dashedConnector) ctx.setLineDash([2, 2]);
-                ctx.beginPath();
-                ctx.moveTo(anchorX, lineY);
-                ctx.lineTo(stubX, overhangLineY);
-                ctx.stroke();
-                ctx.restore();
-                return { minX: Math.min(anchorX, stubX), maxX: Math.max(anchorX, stubX), clippedAll: true };
-              }
-
-              const baseFont = `italic 500 10.5px ${t.fontMono}`;
-              const badgeFont = `italic 500 9.5px ${t.fontMono}`;
-              const fullW = bases.length * m.charWidth;
-
-              let fitCount = bases.length;
-              let hiddenCount = 0;
-              let badge = "";
-              let badgeW = 0;
-
-              if (fullW > availW) {
-                ctx.font = badgeFont;
-                fitCount = Math.max(0, Math.floor(availW / m.charWidth));
-                hiddenCount = bases.length - fitCount;
-                badge = `…+${hiddenCount}`;
-                badgeW = ctx.measureText(badge).width + 3;
-                while (fitCount > 0 && fitCount * m.charWidth + badgeW > availW) {
-                  fitCount--;
-                  hiddenCount = bases.length - fitCount;
-                  badge = `…+${hiddenCount}`;
-                  badgeW = ctx.measureText(badge).width + 3;
-                }
-                if (fitCount === 0 && badgeW > availW) {
-                  const stubX =
-                    dir === -1
-                      ? Math.max(m.gutterWidth - 2, anchorX - 3)
-                      : Math.min(rightBound, anchorX + 3);
-                  ctx.strokeStyle = overhangColor;
-                  ctx.lineWidth = 1.25;
-                  if (dashedConnector) ctx.setLineDash([2, 2]);
-                  ctx.beginPath();
-                  ctx.moveTo(anchorX, lineY);
-                  ctx.lineTo(stubX, overhangLineY);
-                  ctx.stroke();
-                  ctx.restore();
-                  return { minX: Math.min(anchorX, stubX), maxX: Math.max(anchorX, stubX), clippedAll: true };
-                }
-              }
-
-              const totalSpanW = fitCount * m.charWidth + badgeW;
-              const endX =
-                dir === -1
-                  ? Math.max(leftBound, startX - totalSpanW)
-                  : Math.min(rightBound, startX + totalSpanW);
-
-              // Angled connector rising from the binding bar end to the elevated overhang baseline
-              ctx.strokeStyle = overhangColor;
-              ctx.lineWidth = 1.25;
-              ctx.setLineDash(dashedConnector ? [2, 2] : []);
-              ctx.beginPath();
-              ctx.moveTo(anchorX, lineY);
-              ctx.lineTo(startX, overhangLineY);
-              ctx.stroke();
-
-              // Subtle dashed underline beneath the unpaired overhang bases
-              ctx.strokeStyle = withAlpha(overhangColor, 0.72);
-              ctx.lineWidth = 1;
-              ctx.setLineDash([2, 2]);
-              ctx.beginPath();
-              ctx.moveTo(startX, snapHairline(overhangLineY, dpr));
-              ctx.lineTo(endX, snapHairline(overhangLineY, dpr));
-              ctx.stroke();
-              ctx.setLineDash([]);
-
-              // Draw unpaired overhang letters elevated by 5 px
-              ctx.font = baseFont;
-              ctx.fillStyle = overhangColor;
-              ctx.textAlign = "center";
-              ctx.textBaseline = "middle";
-              if (dir === -1) {
-                for (let i = 0; i < fitCount; i++) {
-                  const ch = bases[bases.length - 1 - i];
-                  const bx = startX - (i + 0.5) * m.charWidth;
-                  ctx.fillText(ch, bx, overhangBaseY);
-                }
-                if (hiddenCount > 0) {
-                  ctx.font = badgeFont;
-                  ctx.textAlign = "right";
-                  ctx.fillText(badge, startX - fitCount * m.charWidth - 1.5, overhangBaseY);
-                }
-              } else {
-                for (let i = 0; i < fitCount; i++) {
-                  const ch = bases[i];
-                  const bx = startX + (i + 0.5) * m.charWidth;
-                  ctx.fillText(ch, bx, overhangBaseY);
-                }
-                if (hiddenCount > 0) {
-                  ctx.font = badgeFont;
-                  ctx.textAlign = "left";
-                  ctx.fillText(badge, startX + fitCount * m.charWidth + 1.5, overhangBaseY);
-                }
-              }
-
-              ctx.restore();
-              return {
-                minX: Math.min(anchorX, endX),
-                maxX: Math.max(anchorX, endX),
-                clippedAll: false,
-              };
-            };
-
-            for (const item of p.precomputedPrimers.items) {
-              if (item.end <= rowStartBp || item.start >= rowEndBp) continue;
-              const isReverse = item.strand === -1;
-              const laneMap = isReverse ? rowRevLaneMap : rowFwdLaneMap;
-              const lane = laneMap ? laneMap.get(item.lane) : item.lane;
-              if (lane === undefined) continue;
-
-              const pr = item.primer;
-              const sCol = Math.max(0, item.start - rowStartBp);
-              const eCol = Math.min(rowLen, item.end - rowStartBp);
-              const x1 = bpToRowX(sCol);
-              const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-              const laneTop = isReverse
-                ? rowTop + rm.primerY + lane * rm.primerLaneH
-                : rowTop + rm.forwardPrimerY + lane * rm.primerLaneH;
-              // Forward primer sits above DNA: title on top -> bases -> arrow line closest to DNA.
-              // Reverse primer sits below features: arrow line on top -> bases -> title below sequence.
-              const labelY = isReverse ? laneTop + 30.5 : laneTop + 5.5;
-              const baseY = isReverse ? laneTop + 14.5 : laneTop + 23;
-              const lineY = isReverse ? laneTop + 5.5 : laneTop + 31;
-
-              const rawColor = pr.color || t.primerDefault;
-              const isSecondary = Boolean(item.isSecondarySite);
-              const isFivePrimeOnly = item.bindingKind === "5prime_only";
-              const isHovered = hover?.primerItem
-                ? hover.primerItem.bindingId === item.bindingId
-                : hover?.primer?.id === pr.id;
-
-              const strokeColor = isSecondary
-                ? withAlpha(rawColor, isHovered ? 0.96 : 0.78)
-                : rawColor;
-              const rawLum = getRelativeLuminance(rawColor);
-              const legibleBaseColor =
-                (t.mode === "dark" && rawLum < 0.12) || (t.mode === "light" && rawLum > 0.65)
-                  ? t.textPrimary
-                  : rawColor;
-              const matchedBaseColor = isSecondary
-                ? withAlpha(legibleBaseColor, isHovered ? 0.96 : 0.8)
-                : legibleBaseColor;
-
-              let hitX1 = x1;
-              let hitX2 = x2;
-
-              ctx.save();
-
-              // 8a. Directional arrow backbone line (solid for 3prime, dashed for 5prime_only)
-              ctx.strokeStyle = strokeColor;
-              ctx.fillStyle = strokeColor;
-              ctx.lineWidth = isHovered ? 2.2 : 1.5;
-              ctx.setLineDash(isFivePrimeOnly ? [4, 3] : []);
-              ctx.beginPath();
-              ctx.moveTo(x1, lineY);
-              ctx.lineTo(x2, lineY);
-              ctx.stroke();
-              ctx.setLineDash([]);
-
-              // Crisp 3' arrowhead
-              if (item.strand === 1 && item.isEndSegment && item.end <= rowEndBp) {
-                ctx.beginPath();
-                ctx.moveTo(x2, lineY);
-                ctx.lineTo(x2 - 6, lineY - 3.5);
-                ctx.lineTo(x2 - 6, lineY + 3.5);
-                ctx.closePath();
-                ctx.fill();
-              } else if (item.strand === -1 && item.isStartSegment && item.start >= rowStartBp) {
-                ctx.beginPath();
-                ctx.moveTo(x1, lineY);
-                ctx.lineTo(x1 + 6, lineY - 3.5);
-                ctx.lineTo(x1 + 6, lineY + 3.5);
-                ctx.closePath();
-                ctx.fill();
-              }
-
-              // 8b. Elevated 5' overhang tail bases (when segment contains the 5' end)
-              let overhangClippedHint = "";
-              if (item.tailLength > 0 && item.overhangBases.length > 0) {
-                const fiveAtStart =
-                  item.strand === 1 && item.isStartSegment && item.start >= rowStartBp;
-                const fiveAtEnd =
-                  item.strand === -1 && item.isEndSegment && item.end <= rowEndBp;
-                if (fiveAtStart) {
-                  const res = drawOverhangTail(
-                    item.overhangBases,
-                    x1,
-                    -1,
-                    lineY,
-                    baseY,
-                    t.primerFlap,
-                    false,
-                    isReverse
-                  );
-                  hitX1 = Math.min(hitX1, res.minX);
-                  if (res.clippedAll) overhangClippedHint = ` (+${item.tailLength}nt 5')`;
-                } else if (fiveAtEnd) {
-                  const res = drawOverhangTail(
-                    item.overhangBases,
-                    x2,
-                    1,
-                    lineY,
-                    baseY,
-                    t.primerFlap,
-                    false,
-                    isReverse
-                  );
-                  hitX2 = Math.max(hitX2, res.maxX);
-                  if (res.clippedAll) overhangClippedHint = ` (+${item.tailLength}nt 5')`;
-                }
-              }
-
-              // 8c. Elevated 3' overhang tail bases (5'-only sites or 3'-tailed oligos)
-              if (
-                item.threePrimeTailLength > 0 &&
-                item.threePrimeOverhangBases &&
-                item.threePrimeOverhangBases.length > 0
-              ) {
-                const threeAtEnd =
-                  item.strand === 1 && item.isEndSegment && item.end <= rowEndBp;
-                const threeAtStart =
-                  item.strand === -1 && item.isStartSegment && item.start >= rowStartBp;
-                const threePrimeColor = withAlpha(t.primerFlap, 0.82);
-                if (threeAtEnd) {
-                  const res = drawOverhangTail(
-                    item.threePrimeOverhangBases,
-                    x2,
-                    1,
-                    lineY,
-                    baseY,
-                    threePrimeColor,
-                    true,
-                    isReverse
-                  );
-                  hitX2 = Math.max(hitX2, res.maxX);
-                  if (res.clippedAll && !overhangClippedHint) {
-                    overhangClippedHint = ` (+${item.threePrimeTailLength}nt 3')`;
-                  }
-                } else if (threeAtStart) {
-                  const res = drawOverhangTail(
-                    item.threePrimeOverhangBases,
-                    x1,
-                    -1,
-                    lineY,
-                    baseY,
-                    threePrimeColor,
-                    true,
-                    isReverse
-                  );
-                  hitX1 = Math.min(hitX1, res.minX);
-                  if (res.clippedAll && !overhangClippedHint) {
-                    overhangClippedHint = ` (+${item.threePrimeTailLength}nt 3')`;
-                  }
-                }
-              }
-
-              // 8d. Every annealed primer base letter aligned to its DNA column
-              const overlapStart = Math.max(item.start, rowStartBp);
-              const overlapEnd = Math.min(item.end, rowEndBp);
-              ctx.textAlign = "center";
-              ctx.textBaseline = "middle";
-
-              // Pass 1: matched bases on annealed baseline
-              ctx.font = `500 10.5px ${t.fontMono}`;
-              ctx.fillStyle = matchedBaseColor;
-              for (let bp = overlapStart; bp < overlapEnd; bp++) {
-                if (item.mismatchBps.has(bp)) continue;
-                const ch = item.displayAnnealBases[bp - item.start];
-                if (!ch) continue;
-                const cx = bpToRowX(bp - rowStartBp) + m.charWidth / 2;
-                ctx.fillText(ch, cx, baseY);
-              }
-
-              // Pass 2: mismatched bases offset away from DNA with translucent pill & vertical tick
-              if (item.mismatchBps.size > 0) {
-                const mismatchY = isReverse ? baseY + 4.5 : baseY - 4.5;
-                const pillFill = withAlpha(t.verificationErr, t.mode === "dark" ? 0.24 : 0.16);
-                const tickStroke = withAlpha(t.verificationErr, 0.72);
-                for (let bp = overlapStart; bp < overlapEnd; bp++) {
-                  if (!item.mismatchBps.has(bp)) continue;
-                  const ch = item.displayAnnealBases[bp - item.start];
-                  if (!ch) continue;
-                  const cx = bpToRowX(bp - rowStartBp) + m.charWidth / 2;
-
-                  traceRoundedRect(
-                    ctx,
-                    cx - m.charWidth / 2 + 0.5,
-                    mismatchY - 5.5,
-                    m.charWidth - 1,
-                    11,
-                    2.5
-                  );
-                  ctx.fillStyle = pillFill;
-                  ctx.fill();
-
-                  ctx.strokeStyle = tickStroke;
-                  ctx.lineWidth = 1;
-                  ctx.beginPath();
-                  if (isReverse) {
-                    ctx.moveTo(snapHairline(cx, dpr), mismatchY - 5.5);
-                    ctx.lineTo(snapHairline(cx, dpr), lineY + 0.5);
-                  } else {
-                    ctx.moveTo(snapHairline(cx, dpr), mismatchY + 5.5);
-                    ctx.lineTo(snapHairline(cx, dpr), lineY - 0.5);
-                  }
-                  ctx.stroke();
-
-                  ctx.font = `600 10.5px ${t.fontMono}`;
-                  ctx.fillStyle = t.verificationErr;
-                  ctx.fillText(ch, cx, mismatchY);
-                }
-              }
-
-              // 8e. Subtle primer name + direction + optional 5'-only / Tm tag (top for forward, bottom for reverse)
-              ctx.font = `${isHovered ? 600 : 500} 10px ${t.fontMono}`;
-              ctx.fillStyle = isSecondary
-                ? withAlpha(legibleBaseColor, isHovered ? 0.96 : 0.8)
-                : legibleBaseColor;
-              ctx.textAlign = "left";
-              ctx.textBaseline = "middle";
-              const nameBudget = Math.max(16, x2 - x1 - 6);
-              const dirGlyph = item.strand === 1 ? "→" : "←";
-              const kindTag = isFivePrimeOnly ? " 5'-only" : "";
-              const tmTag = item.tm !== undefined ? ` · ${item.tm.toFixed(1)}°C` : "";
-              const baseLabel = `${dirGlyph} ${pr.name}${kindTag}`;
-              const fullLabel = `${baseLabel}${overhangClippedHint}${tmTag}`;
-              const medLabel = `${baseLabel}${overhangClippedHint}`;
-              let labelText: string;
-              if (ctx.measureText(fullLabel).width <= nameBudget) {
-                labelText = fullLabel;
-              } else if (ctx.measureText(medLabel).width <= nameBudget) {
-                labelText = medLabel;
-              } else {
-                labelText = truncateTextWithEllipsis(ctx, baseLabel, nameBudget);
-              }
-              ctx.fillText(labelText, x1 + 3, labelY);
-
-              ctx.restore();
-
-              primerHits.push({
-                id: item.id,
-                x: hitX1,
-                y: laneTop,
-                width: Math.max(12, hitX2 - hitX1),
-                height: rm.primerLaneH,
-                data: item,
-              });
-            }
-          }
-
-          // 9. Alignment / Verification Read Tracks (fixed origin-wrapping segments + >=10.5px text + WCAG mismatch fill!)
-          if (rm.alignmentLaneCount > 0) {
-            const rowAlnIndices = table.rowAlignmentIndices[row];
-            const recs = rowAlnIndices
-              ? rowAlnIndices.map((idx) => p.activeAlignments[idx])
-              : p.activeAlignments.slice(0, rm.alignmentLaneCount);
-            recs.forEach((rec, laneIdx) => {
-              const segs: Array<[number, number]> = rec.wrapsOrigin
-                ? [
-                    [rec.refStart, p.seqLength],
-                    [0, rec.refEnd],
-                  ]
-                : [[rec.refStart, rec.refEnd]];
-
-              const y = rowTop + rm.alignmentY + laneIdx * rm.alignmentLaneH;
-              const h = rm.alignmentLaneH - 3;
-
-              for (const [segStart, segEnd] of segs) {
-                if (segEnd <= rowStartBp || segStart >= rowEndBp) continue;
-                const sCol = Math.max(0, segStart - rowStartBp);
-                const eCol = Math.min(rowLen, segEnd - rowStartBp);
-                if (eCol <= sCol) continue;
-
-                const x1 = bpToRowX(sCol);
-                const x2 = bpToRowX(Math.max(sCol, eCol - 1)) + m.charWidth;
-
-                traceRoundedRect(ctx, x1, y, Math.max(6, x2 - x1), h, 3);
-                ctx.fillStyle = withAlpha(
-                  rec.passed ? t.verificationOk : t.verificationWarn,
-                  t.mode === "dark" ? 0.22 : 0.16
-                );
-                ctx.fill();
-                ctx.strokeStyle = withAlpha(
-                  rec.passed ? t.verificationOk : t.verificationWarn,
-                  0.55
-                );
-                ctx.lineWidth = 0.9;
-                ctx.stroke();
-
-                if (laneIdx === 0 || sCol === 0) {
-                  ctx.font = `500 10.5px ${t.fontMono}`;
-                  ctx.fillStyle = rec.passed ? t.verificationOk : t.verificationWarn;
-                  ctx.textAlign = "left";
-                  ctx.textBaseline = "middle";
-                  const readText = `${rec.readName} (${rec.identityPercent.toFixed(1)}%)`;
-                  const avail = Math.max(0, x2 - x1 - 10);
-                  if (avail >= 24) {
-                    ctx.fillText(
-                      truncateTextWithEllipsis(ctx, readText, avail),
-                      x1 + 5,
-                      y + h / 2 + 0.5
-                    );
-                  }
-                }
-              }
-
-              // SNP / Indel diffs on this read + translated AA mutation badge when inside a coding feature
-              for (const v of rec.variants) {
-                if (v.refPos < rowStartBp || v.refPos >= rowEndBp) continue;
-                const vx = bpToRowX(v.refPos - rowStartBp);
-                const isSilent = v.impact === "silent";
-                const vColor =
-                  isSilent
-                    ? t.verificationOk
-                    : v.type === "deletion"
-                      ? t.verificationWarn
-                      : v.type === "insertion"
-                        ? "#7C3AED"
-                        : t.mismatchFill;
-                ctx.fillStyle = vColor;
-                ctx.fillRect(vx, y, m.charWidth, h);
-                ctx.font = `700 10.5px ${t.fontMono}`;
-                ctx.fillStyle = getContrastTextColor(vColor);
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-                const glyph = v.type === "deletion" ? "−" : v.readBase.slice(0, 1) || "*";
-                ctx.fillText(glyph, vx + m.charWidth / 2, y + h / 2 + 0.5);
-
-                if (v.aaChange) {
-                  const aaLabel = v.aaChange;
-                  ctx.font = `700 10px ${t.fontMono}`;
-                  const padX = 4;
-                  const pillW = ctx.measureText(aaLabel).width + padX * 2;
-                  const pillX = vx + m.charWidth + 2;
-                  const maxPillRight = width - 16;
-                  if (pillX + pillW <= maxPillRight) {
-                    const pillBg = isSilent
-                      ? withAlpha(t.verificationOk, t.mode === "dark" ? 0.3 : 0.2)
-                      : withAlpha(vColor, t.mode === "dark" ? 0.85 : 0.9);
-                    traceRoundedRect(ctx, pillX, y + 0.5, pillW, h - 1, 3);
-                    ctx.fillStyle = pillBg;
-                    ctx.fill();
-                    ctx.fillStyle = isSilent
-                      ? t.mode === "dark"
-                        ? "#A7F3D0"
-                        : "#065F46"
-                      : getContrastTextColor(vColor);
-                    ctx.textAlign = "left";
-                    ctx.textBaseline = "middle";
-                    ctx.fillText(aaLabel, pillX + padX, y + h / 2 + 0.5);
-                  }
-                }
-              }
-            });
-          }
-
-          // 9b. SnapGene/Benchling full-row vertical selection boundary rails & draggable triangle handle caps
-          if (selIntervals.length > 0) {
-            const railTop = rowTop + 2;
-            const railBot = rowTop + rm.rowHeight - 2;
-            const railH = Math.max(20, railBot - railTop);
-            const drawSelectionEdge = (edgeX: number, kind: "start" | "end") => {
-              const sx = snapHairline(edgeX, dpr);
-              const activeHandle =
-                dragRef.current.mode === (kind === "start" ? "resize_start" : "resize_end") ||
-                hoveredSelectionHandleRef.current === kind;
-              const railColor =
-                t.mode === "dark"
-                  ? activeHandle
-                    ? "#FDE047"
-                    : "#FBBF24"
-                  : activeHandle
-                    ? "#D97706"
-                    : "#0F172A";
-
-              ctx.save();
-              ctx.strokeStyle = railColor;
-              ctx.lineWidth = activeHandle ? 2.5 : 1.75;
-              ctx.beginPath();
-              ctx.moveTo(sx, railTop);
-              ctx.lineTo(sx, railBot);
-              ctx.stroke();
-
-              // Crisp downward triangle cap (▼) at top of boundary rail
-              const halfW = activeHandle ? 6 : 5;
-              const triH = activeHandle ? 7.5 : 6.5;
-              ctx.fillStyle = railColor;
-              ctx.beginPath();
-              ctx.moveTo(sx - halfW, railTop);
-              ctx.lineTo(sx + halfW, railTop);
-              ctx.lineTo(sx, railTop + triH);
-              ctx.closePath();
-              ctx.fill();
-              ctx.restore();
-
-              selectionHandleHits.push({
-                id: `sel-handle-${kind}-${row}`,
-                x: sx - 7,
-                y: railTop,
-                width: 14,
-                height: railH,
-                data: kind,
-              });
-            };
-
-            if (selStartBp !== null && selStartBp >= rowStartBp && selStartBp < rowEndBp) {
-              drawSelectionEdge(bpToRowX(selStartBp - rowStartBp), "start");
-            }
-            if (selEndBp !== null && selEndBp > rowStartBp && selEndBp <= rowEndBp) {
-              drawSelectionEdge(bpToRowX(selEndBp - rowStartBp - 1) + m.charWidth, "end");
-            }
-          }
-
-          // 9c. Always-visible tall, thin full-row vertical cursor (hover guide + placed caret + active drag anchor)
-          {
-            const cursorTop = rowTop + 2;
-            const cursorBot = rowTop + rm.rowHeight - 2;
-            const boundaryToX = (boundary: number, preferRightEdgeOnRow: boolean): number | null => {
-              if (boundary === rowEndBp && rowLen > 0 && (preferRightEdgeOnRow || (boundary === p.seqLength && row === totalRows - 1))) {
-                return bpToRowX(rowLen - 1) + m.charWidth;
-              }
-              if (boundary >= rowStartBp && boundary < rowEndBp) {
-                return bpToRowX(boundary - rowStartBp);
-              }
-              return null;
-            };
-
-            // Placed tall thin vertical cursor (steady when browsing, blinking in Direct Edit mode)
-            const showPlacedCaret =
-              p.cursorBp !== null &&
-              !sel &&
-              dragRef.current.mode !== "select" &&
-              (!p.directEditMode || caretBlinkVisibleRef.current);
-            if (showPlacedCaret && p.cursorBp !== null) {
-              const clamped = Math.max(0, Math.min(p.seqLength, p.cursorBp));
-              const cx = boundaryToX(clamped, false);
-              if (cx !== null) {
-                const sx = snapHairline(cx, dpr);
-                ctx.save();
-                ctx.strokeStyle = p.directEditMode
-                  ? t.selectionStroke
-                  : t.mode === "dark"
-                    ? "#FBBF24"
-                    : "#0F172A";
-                ctx.lineWidth = p.directEditMode ? 1.75 : 1.5;
-                ctx.beginPath();
-                ctx.moveTo(sx, cursorTop);
-                ctx.lineTo(sx, cursorBot);
-                ctx.stroke();
-                ctx.restore();
-              }
-            }
-
-            // Drag anchor tall thin cursor while pressing/dragging before crossing first full base
-            if (dragRef.current.mode === "select" && selIntervals.length === 0) {
-              const clamped = Math.max(0, Math.min(p.seqLength, dragRef.current.anchorBp));
-              const cx = boundaryToX(clamped, false);
-              if (cx !== null) {
-                const sx = snapHairline(cx, dpr);
-                ctx.save();
-                ctx.strokeStyle = t.mode === "dark" ? "#FBBF24" : "#0F172A";
-                ctx.lineWidth = 1.75;
-                ctx.beginPath();
-                ctx.moveTo(sx, cursorTop);
-                ctx.lineTo(sx, cursorBot);
-                ctx.stroke();
-                ctx.restore();
-              }
-            }
-
-            // Live hover tall thin vertical cursor following the mouse across every inter-base gap
-            if (hover && dragRef.current.mode === "none" && hover.row === row) {
-              const clamped = Math.max(0, Math.min(p.seqLength, hover.boundaryBp));
-              const cx = boundaryToX(clamped, true);
-              if (cx !== null) {
-                const sx = snapHairline(cx, dpr);
-                ctx.save();
-                ctx.strokeStyle =
-                  t.mode === "dark"
-                    ? "rgba(226, 232, 240, 0.58)"
-                    : "rgba(15, 23, 42, 0.52)";
-                ctx.lineWidth = 1.25;
-                ctx.beginPath();
-                ctx.moveTo(sx, cursorTop);
-                ctx.lineTo(sx, cursorBot);
-                ctx.stroke();
-                ctx.restore();
-              }
-            }
-          }
+          // Paint backgrounds before annotations, then draw the selection controls on top.
+          const layout = { row, rowStartBp, rowEndBp, rowLen, rowTop, rm };
+          drawSequenceBases(frame, layout);
+          drawCutSites(frame, layout);
+          drawTranslation(frame, layout);
+          drawFeatures(frame, layout);
+          drawPrimers(frame, layout);
+          drawAlignments(frame, layout);
+          drawSelectionOverlay(frame, layout);
         }
 
         featureHitsRef.current = featureHits;
